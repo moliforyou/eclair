@@ -16,12 +16,14 @@ type MockMessageBus() =
     let mutable subscribeHandler = None
     let mutable publishedMoves = []
     let mutable dequeuedPair = None
+    let mutable dequeueCalls = 0
     let mutable publishedMatch = None
     let mutable enqueuedEntries = []
 
     member _.SubscribeHandler = subscribeHandler
     member _.PublishedMoves = publishedMoves
     member _.SetDequeuedPair(pair) = dequeuedPair <- Some pair
+    member _.DequeueCalls = dequeueCalls
     member _.PublishedMatch = publishedMatch
     member _.EnqueuedEntries = enqueuedEntries
 
@@ -55,7 +57,11 @@ type MockMessageBus() =
                     }
             }
 
-        member _.DequeueMatchmakingPair() = async { return dequeuedPair }
+        member _.DequeueMatchmakingPair() =
+            async {
+                dequeueCalls <- dequeueCalls + 1
+                return dequeuedPair
+            }
 
         member _.RemoveFromMatchmakingQueue _ = async { () }
 
@@ -275,6 +281,30 @@ let tests =
 
             Expect.equal record.WhitePlayerId white "White player ID must match record"
             Expect.equal record.BlackPlayerId black "Black player ID must match record"
+        }
+
+        testAsync "MatchmakingWorker leaves the queue alone when no pair is waiting" {
+            let bus = MockMessageBus ()
+            let repo = MockGameRepository (Map.empty)
+            let logger = NullLogger<MatchmakingWorker>.Instance
+
+            let worker = new MatchmakingWorker (logger, repo, bus)
+            let cancellationTokenSource = new System.Threading.CancellationTokenSource ()
+
+            let! _ = Async.AwaitTask (worker.StartAsync (cancellationTokenSource.Token))
+
+            let mutable retries = 0
+
+            while bus.DequeueCalls = 0 && retries < 50 do
+                do! Async.Sleep 50
+                retries <- retries + 1
+
+            let! _ = Async.AwaitTask (worker.StopAsync (cancellationTokenSource.Token))
+
+            Expect.isGreaterThan bus.DequeueCalls 0 "Worker should ask the queue for a pair"
+            Expect.isEmpty bus.EnqueuedEntries "Nothing was popped, so nothing should be requeued"
+            Expect.isNone bus.PublishedMatch "No match should be published without a pair"
+            Expect.isTrue (Map.isEmpty repo.Games) "No game should be created without a pair"
         }
     ]
 
