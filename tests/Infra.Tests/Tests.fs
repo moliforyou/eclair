@@ -30,6 +30,15 @@ let redisContainer =
          c.StartAsync().GetAwaiter().GetResult ()
          c)
 
+let busOverEmptyMatchmakingQueue () =
+    let redisConnectionString = redisContainer.Value.GetConnectionString ()
+    use mux = StackExchange.Redis.ConnectionMultiplexer.Connect (redisConnectionString)
+
+    mux.GetDatabase().KeyDelete (StackExchange.Redis.RedisKey "matchmaking:queue")
+    |> ignore
+
+    RedisBus (redisConnectionString) :> IMessageBus
+
 [<Tests>]
 let tests =
     testList "Infrastructure Tests" [
@@ -119,22 +128,97 @@ let tests =
             Expect.isTrue messageReceived "GameUpdated notification should arrive on the game events channel"
         }
 
-        testAsync "RedisBus DequeueMatchmakingPair handles empty queue, lone player, and full pair" {
-            let redisConnectionString = redisContainer.Value.GetConnectionString ()
-            let bus = RedisBus (redisConnectionString) :> IMessageBus
+        testSequenced
+        <| testList "RedisBus matchmaking queue" [
+            testAsync "an empty queue pops nothing" {
+                let bus = busOverEmptyMatchmakingQueue ()
 
-            let! empty = bus.DequeueMatchmakingPair ()
-            Expect.equal empty [] "empty queue should dequeue an empty list"
+                let! popped = bus.DequeueMatchmakingPair ()
+                Expect.isNone popped "an empty queue should pop nothing"
+            }
 
-            do! bus.EnqueueMatchmaking ("solo", 1000)
-            let! single = bus.DequeueMatchmakingPair ()
-            Expect.equal single [ ("solo", 1000) ] "a lone player should be popped as a single-entry list"
+            testAsync "a lone player pops nothing and stays queued" {
+                let bus = busOverEmptyMatchmakingQueue ()
 
-            do! bus.EnqueueMatchmaking ("bob", 1400)
-            do! bus.EnqueueMatchmaking ("alice", 1200)
-            let! pair = bus.DequeueMatchmakingPair ()
-            Expect.equal pair [ ("alice", 1200); ("bob", 1400) ] "a full pair should be popped in elo order"
-        }
+                do! bus.EnqueueMatchmaking ("solo", 1000)
+                let! alone = bus.DequeueMatchmakingPair ()
+                Expect.isNone alone "a lone player should not be popped"
+
+                do! bus.EnqueueMatchmaking ("bob", 1400)
+                let! pair = bus.DequeueMatchmakingPair ()
+
+                Expect.equal
+                    pair
+                    (Some (("solo", 1000), ("bob", 1400)))
+                    "the lone player should pair with the next arrival"
+            }
+
+            testAsync "two players pop as one pair in elo order and leave the queue empty" {
+                let bus = busOverEmptyMatchmakingQueue ()
+
+                do! bus.EnqueueMatchmaking ("bob", 1400)
+                do! bus.EnqueueMatchmaking ("alice", 1200)
+                let! pair = bus.DequeueMatchmakingPair ()
+                Expect.equal pair (Some (("alice", 1200), ("bob", 1400))) "both players should pop, lower elo first"
+
+                do! bus.EnqueueMatchmaking ("carol", 1300)
+                let! after = bus.DequeueMatchmakingPair ()
+                Expect.isNone after "a new arrival should find nobody left to pair with"
+            }
+
+            testAsync "three players pop the two lowest elos and leave the third queued" {
+                let bus = busOverEmptyMatchmakingQueue ()
+
+                do! bus.EnqueueMatchmaking ("alice", 1200)
+                do! bus.EnqueueMatchmaking ("bob", 1400)
+                do! bus.EnqueueMatchmaking ("carol", 1300)
+                let! first = bus.DequeueMatchmakingPair ()
+                Expect.equal first (Some (("alice", 1200), ("carol", 1300))) "the two lowest elos should pop"
+
+                let! leftover = bus.DequeueMatchmakingPair ()
+                Expect.isNone leftover "the third player should not be popped alone"
+
+                do! bus.EnqueueMatchmaking ("dave", 1500)
+                let! second = bus.DequeueMatchmakingPair ()
+                Expect.equal second (Some (("bob", 1400), ("dave", 1500))) "the third player should still be queued"
+            }
+
+            testAsync "a player enqueued twice is one entry and never pairs with themself" {
+                let bus = busOverEmptyMatchmakingQueue ()
+
+                do! bus.EnqueueMatchmaking ("p1", 1200)
+                do! bus.EnqueueMatchmaking ("p1", 1250)
+                let! self = bus.DequeueMatchmakingPair ()
+                Expect.isNone self "one player enqueued twice should not pop as a pair"
+
+                do! bus.EnqueueMatchmaking ("p2", 1300)
+                let! pair = bus.DequeueMatchmakingPair ()
+
+                Expect.equal
+                    pair
+                    (Some (("p1", 1250), ("p2", 1300)))
+                    "the repeat enqueue should keep one entry at the newer elo"
+            }
+
+            testAsync "two workers racing over three players pop one pair and no lone player" {
+                let bus = busOverEmptyMatchmakingQueue ()
+
+                do! bus.EnqueueMatchmaking ("a", 1100)
+                do! bus.EnqueueMatchmaking ("b", 1200)
+                do! bus.EnqueueMatchmaking ("c", 1300)
+
+                let! popped = Async.Parallel [ bus.DequeueMatchmakingPair (); bus.DequeueMatchmakingPair () ]
+
+                Expect.equal
+                    (Array.sort popped)
+                    [| None; Some (("a", 1100), ("b", 1200)) |]
+                    "one worker should pop the pair and the other nothing"
+
+                do! bus.EnqueueMatchmaking ("d", 1400)
+                let! pair = bus.DequeueMatchmakingPair ()
+                Expect.equal pair (Some (("c", 1300), ("d", 1400))) "the third player should still be queued"
+            }
+        ]
 
         testAsync "RedisBus Pub/Sub" {
             let redisConnectionString = redisContainer.Value.GetConnectionString ()

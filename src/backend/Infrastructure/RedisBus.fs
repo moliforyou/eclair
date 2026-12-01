@@ -22,6 +22,14 @@ type RedisBus(connectionString: string) =
     let db = redis.GetDatabase ()
     let subscriber = redis.GetSubscriber ()
 
+    let popPairScript =
+        """
+if redis.call('ZCARD', KEYS[1]) < 2 then
+    return {}
+end
+return redis.call('ZPOPMIN', KEYS[1], 2)
+"""
+
     interface IMessageBus with
         member this.PublishMovePlayed(gameId: string, move: Move) =
             async {
@@ -119,13 +127,13 @@ type RedisBus(connectionString: string) =
             async {
                 let key = RedisKey "matchmaking:queue"
 
-                let! (results: SortedSetEntry array) =
-                    db.SortedSetPopAsync (key, 2L, Order.Ascending) |> Async.AwaitTask
+                let! (popped: RedisResult) = db.ScriptEvaluateAsync (popPairScript, [| key |]) |> Async.AwaitTask
+                let entries: RedisValue array | null = RedisResult.op_Explicit popped
 
                 return
-                    results
-                    |> Array.map (fun (item: SortedSetEntry) -> (item.Element.ToString (), int item.Score))
-                    |> Array.toList
+                    match entries with
+                    | [| p1; elo1; p2; elo2 |] -> Some ((string p1, int elo1), (string p2, int elo2))
+                    | _ -> None
             }
 
         member this.RemoveFromMatchmakingQueue(userId: string) =
