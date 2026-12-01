@@ -138,13 +138,14 @@ These are probes on the owner's Mac, 2026-11-20. Each PR remeasures its own base
 
 ## F1: Atomic matchmaking dequeue
 
-- [ ] Depends on: trunk. It runs in parallel.
-- [ ] Files: `src/backend/Infrastructure/RedisBus.fs`, `src/backend/Application/Ports.fs` (the signature returns a pair option), `src/backend/BackgroundWorkers/MatchmakingWorker.fs`, `tests/Infra.Tests/**`, `tests/BackgroundWorkers.Tests/**`.
-- [ ] Change: `DequeueMatchmakingPair` pops two distinct players in one Lua script, or none.
-- [ ] Result: no lone or duplicate player is popped. P12's two-browser journey relies on this.
-- [ ] Unit: worker tests cover the case with no pair.
-- [ ] Live: an `Infra.Tests` case against real Redis enqueues 1, 2, 3 and duplicate players, then checks each outcome.
-- [ ] Perf: N/A. One script call replaces two pops.
+- [x] Depends on: trunk. It runs in parallel.
+- [x] Files: `src/backend/Infrastructure/RedisBus.fs`, `src/backend/Application/Ports.fs` (the signature returns a pair option), `src/backend/BackgroundWorkers/MatchmakingWorker.fs`, `tests/Infra.Tests/**`, `tests/BackgroundWorkers.Tests/**`. Deviation: the fake buses in `tests/Application.Tests` and `tests/WebApi.Tests` implement the port too, so each now returns `None`.
+- [x] Change: `DequeueMatchmakingPair` pops two distinct players in one Lua script, or none.
+  - The queue is a sorted set, so one id enqueued twice is one entry at the newer elo, and `ZPOPMIN` never returns the same player twice. The fault was the lone pop. `ZPOPMIN 2` on a one-player queue popped that player, and the worker put them back, so a cancel in between was undone. The script pops only when `ZCARD` is at least 2.
+- [x] Result: no lone or duplicate player is popped. P12's two-browser journey relies on this.
+- [x] Unit: worker tests cover the case with no pair.
+- [x] Live: an `Infra.Tests` case against real Redis enqueues 1, 2, 3 and duplicate players, then checks each outcome. It also races two dequeues over three players. One pops the pair, the other pops nothing, and the third player stays queued.
+- [x] Perf: N/A. One script call replaces two pops.
 
 ## P7: Contracts
 
