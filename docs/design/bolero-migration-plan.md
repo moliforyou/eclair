@@ -118,13 +118,13 @@ These are probes on the owner's Mac, 2026-11-20. Each PR remeasures its own base
 
 ## P5: `eclair game`, against today's API
 
-- [ ] Depends on: P4.
-- [ ] Files: `tools/eclair/**`, `tests/Eclair.Tests/**`.
-- [ ] Change: add `game new [--vs-computer] [--white id --black id] [--moves "…"]`, `game move <id> <from><to>[promo] --as <player>`, `game show <id>` and `game watch <id>` (a SignalR subscriber that prints each `MovePlayed`). The CLI parses JSON without types.
-- [ ] Result: gameplay can be debugged without a browser.
-- [ ] Unit: `Eclair.Tests` covers move-argument parsing (`e2e4`, `e7e8q`, bad input).
-- [ ] Live: in one shell run `game watch`, and in another run `game new --white a --black b`, then `game move e2e4 --as a`. The watcher prints the move within 2 s. `game new --vs-computer` followed by one move gets a computer reply in `game show`. An illegal move gets a 400 with the error text.
-- [ ] Perf: N/A. This is a debugging tool, not on any hot path.
+- [x] Depends on: P4.
+- [x] Files: `tools/eclair/**`, `tests/Eclair.Tests/**`. Also `Directory.Packages.props`, which adds Microsoft.AspNetCore.SignalR.Client 10.0.15 for `game watch`. 10.0.8 fails NuGet audit (GHSA-334f-vvp4-7g6p, fixed in 10.0.13).
+- [x] Change: add `game new [--vs-computer] [--white id --black id] [--moves "…"]`, `game move <id> <from><to>[promo] --as <player>`, `game show <id>` and `game watch <id>` (a SignalR subscriber that prints each `MovePlayed`). The CLI parses JSON without types. Deviation: `--moves` takes the same coordinate moves as `game move` (`"e2e4 e7e5"`), not SAN as the Decisions section shows. Reading SAN needs the position, and the CLI references no app project. `--vs-computer` makes the side left out of `--white` and `--black` the player `computer`, and it refuses `--moves`, because the computer replies to each move itself.
+- [x] Result: gameplay can be debugged without a browser.
+- [x] Unit: `Eclair.Tests` covers move-argument parsing (`e2e4`, `e7e8q`, bad input).
+- [x] Live: in one shell run `game watch`, and in another run `game new --white a --black b`, then `game move e2e4 --as a`. The watcher prints the move within 2 s. `game new --vs-computer` followed by one move gets a computer reply in `game show`. An illegal move gets a 400 with the error text. Measured at this PR's head: the watcher printed the move 96 ms after `game move` started. The computer replied `h7h5`. `d2d5` got `400: InvalidMove "No legal move matches the request"`.
+- [x] Perf: N/A. This is a debugging tool, not on any hot path.
 
 ## P6: Domain SAN
 
