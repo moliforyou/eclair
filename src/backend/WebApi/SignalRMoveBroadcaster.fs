@@ -4,7 +4,7 @@ open Microsoft.Extensions.Hosting
 open Microsoft.Extensions.Logging
 open Microsoft.AspNetCore.SignalR
 open ChessPlatform.Application
-open ChessPlatform.Domain
+open ChessPlatform.Contracts
 open System.Threading
 
 type SignalRMoveBroadcaster
@@ -21,47 +21,17 @@ type SignalRMoveBroadcaster
                 match gameOpt with
                 | None -> logger.LogWarning ("SignalRMoveBroadcaster: Game {GameId} not found in database", gameId)
                 | Some record ->
-                    let fen = FenParser.toFen record.State
-
-                    let turnChar =
-                        match record.State.ActiveColor with
-                        | White -> "w"
-                        | Black -> "b"
-
-                    let moves =
-                        record.State.History
-                        |> List.rev
-                        |> List.map MoveExtensions.toDto
-                        |> List.toArray
+                    let snapshot =
+                        GameSnapshot.ofGame gameId record.WhitePlayerId record.BlackPlayerId record.State
 
                     logger.LogInformation (
                         "SignalRMoveBroadcaster: Broadcasting move for game {GameId}. New FEN: {Fen}",
                         gameId,
-                        fen
+                        snapshot.Fen
                     )
 
-                    let status =
-                        match record.State.Status with
-                        | ChessPlatform.Domain.InProgress -> "InProgress"
-                        | ChessPlatform.Domain.Check _ -> "Check"
-                        | ChessPlatform.Domain.Checkmate w -> sprintf "Checkmate:%A" w
-                        | ChessPlatform.Domain.Stalemate -> "Stalemate"
-                        | ChessPlatform.Domain.Draw r -> sprintf "Draw:%s" r
-
                     do!
-                        hubContext.Clients
-                            .Group(gameId)
-                            .SendAsync (
-                                "MovePlayed",
-                                {|
-                                    Fen = fen
-                                    Turn = turnChar
-                                    WhitePlayerId = record.WhitePlayerId
-                                    BlackPlayerId = record.BlackPlayerId
-                                    Moves = moves
-                                    Status = status
-                                |}
-                            )
+                        hubContext.Clients.Group(gameId).SendAsync (HubMethods.MovePlayed, snapshot)
                         |> Async.AwaitTask
             with ex ->
                 logger.LogError (ex, "SignalRMoveBroadcaster: Error handling move event for game {GameId}", gameId)

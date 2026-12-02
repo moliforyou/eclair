@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Application\ChessPlatform.Application.fsproj" />
+    <ProjectReference Include="..\Contracts\ChessPlatform.Contracts.fsproj" />
     <ProjectReference Include="..\Infrastructure\ChessPlatform.Infrastructure.fsproj" />
   </ItemGroup>
 

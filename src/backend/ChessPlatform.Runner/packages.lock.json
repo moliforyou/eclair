@@ -305,6 +305,14 @@
           "Microsoft.Extensions.Hosting": "[10.0.8, )"
         }
       },
+      "chessplatform.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "ChessPlatform.Domain": "[1.0.0, )",
+          "FSharp.Core": "[10.1.300, )",
+          "FSharp.SystemTextJson": "[1.4.36, )"
+        }
+      },
       "chessplatform.domain": {
         "type": "Project",
         "dependencies": {
@@ -324,6 +332,7 @@
         "type": "Project",
         "dependencies": {
           "ChessPlatform.Application": "[1.0.0, )",
+          "ChessPlatform.Contracts": "[1.0.0, )",
           "ChessPlatform.Infrastructure": "[1.0.0, )",
           "FSharp.Core": "[10.1.300, )",
           "Falco": "[5.2.0, )"
@@ -337,6 +346,15 @@
         "dependencies": {
           "FSharp.Core": "6.0.0",
           "Falco.Markup": "1.4.0"
+        }
+      },
+      "FSharp.SystemTextJson": {
+        "type": "CentralTransitive",
+        "requested": "[1.4.36, )",
+        "resolved": "1.4.36",
+        "contentHash": "1xLk0SBF1nedD74B77rcArjD2d+DeZwbNI7BVCAyKwIBERo1VoX8Mf4AtX0OV2L3ZeM/XS1b6BuhXCyoh0KBnw==",
+        "dependencies": {
+          "FSharp.Core": "4.7.0"
         }
       },
       "Microsoft.Extensions.Hosting": {

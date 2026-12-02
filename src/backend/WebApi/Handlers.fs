@@ -1,26 +1,37 @@
 namespace ChessPlatform.WebApi
 
+open System.Text.Json
 open Falco
-open Falco.Routing
-open Falco.Markup
 open ChessPlatform.Domain
 open ChessPlatform.Application
-open Microsoft.AspNetCore.Http
+open ChessPlatform.Contracts
 
 module Handlers =
 
-    type MatchmakingRequest = { Elo: int }
+    let private respond status (body: 'T) : HttpHandler =
+        Response.withStatusCode status >> Response.ofJsonOptions Json.options body
 
-    type MoveRequestDto = {
-        FromRow: int
-        FromCol: int
-        ToRow: int
-        ToCol: int
-        Promotion: string
-    }
+    let private refuse status error : HttpHandler = respond status { Error = error }
+
+    let private readJson<'T> (handle: 'T -> HttpHandler) : HttpHandler =
+        fun ctx ->
+            task {
+                let! body =
+                    task {
+                        try
+                            let! read = Request.getJsonOptions<'T> Json.options ctx
+                            return Ok read
+                        with :? JsonException as error ->
+                            return Error error.Message
+                    }
+
+                match body with
+                | Ok read -> return! handle read ctx
+                | Error message -> return! refuse 400 $"Malformed request body: {message}" ctx
+            }
 
     let matchmakingHandler (bus: IMessageBus) : HttpHandler =
-        Request.mapJson (fun (req: MatchmakingRequest) ->
+        readJson (fun (req: MatchmakingRequest) ->
             fun ctx ->
                 task {
                     let userId =
@@ -29,7 +40,7 @@ module Handlers =
                         | _ -> "anonymous"
 
                     do! bus.EnqueueMatchmaking (userId, req.Elo)
-                    return! Response.withStatusCode 202 >> Response.ofJson {| Message = "Queued" |} <| ctx
+                    return! ctx |> Response.withStatusCode 202 |> Response.ofEmpty
                 }
         )
 
@@ -40,17 +51,12 @@ module Handlers =
                 | true, v when not (System.String.IsNullOrWhiteSpace (v.ToString ())) ->
                     let userId = v.ToString ()
                     do! MatchmakingUseCase.dequeue bus userId
-                    return! Response.withStatusCode 200 >> Response.ofJson {| Message = "Dequeued" |} <| ctx
-                | _ ->
-                    return!
-                        Response.withStatusCode 400
-                        >> Response.ofJson {| Error = "Missing X-User-Id header" |}
-                        <| ctx
+                    return! ctx |> Response.withStatusCode 200 |> Response.ofEmpty
+                | _ -> return! refuse 400 "Missing X-User-Id header" ctx
             }
 
-
     let playMoveHandler (repo: IGameRepository) (bus: IMessageBus) : HttpHandler =
-        Request.mapJson (fun (reqDto: MoveRequestDto) ->
+        readJson (fun (move: CoordinateMove) ->
             fun ctx ->
                 task {
                     let route = Request.getRoute ctx
@@ -61,97 +67,39 @@ module Handlers =
                         | true, v -> v.ToString ()
                         | _ -> "anonymous"
 
-                    let inBounds v = v >= 0 && v <= 7
-
-                    let coordsValid =
-                        [ reqDto.FromCol; reqDto.FromRow; reqDto.ToCol; reqDto.ToRow ]
-                        |> List.forall inBounds
-
-                    let promotionResult =
-                        if System.String.IsNullOrEmpty reqDto.Promotion then
-                            Ok None
-                        else
-                            match reqDto.Promotion with
-                            | "Q" -> Ok (Some Queen)
-                            | "R" -> Ok (Some Rook)
-                            | "B" -> Ok (Some Bishop)
-                            | "N" -> Ok (Some Knight)
-                            | other ->
-                                Error (sprintf "Invalid promotion piece '%s'. Expected one of: Q, R, B, N" other)
-
-                    match coordsValid, promotionResult with
-                    | false, _ ->
-                        return!
-                            Response.withStatusCode 400
-                            >> Response.ofJson {|
-                                Error = "Coordinates must be between 0 and 7"
-                            |}
-                            <| ctx
-                    | true, Error msg ->
-                        return! Response.withStatusCode 400 >> Response.ofJson {| Error = msg |} <| ctx
-                    | true, Ok promotion ->
-                        let req: MoveRequest = {
-                            From = (reqDto.FromCol, reqDto.FromRow)
-                            To = (reqDto.ToCol, reqDto.ToRow)
-                            Promotion = promotion
-                        }
-
-                        let! result = PlayMoveUseCase.execute repo bus gameId userId req
+                    match CoordinateMove.toRequest move with
+                    | Error message -> return! refuse 400 message ctx
+                    | Ok request ->
+                        let! result = PlayMoveUseCase.execute repo bus gameId userId request
 
                         match result with
-                        | Ok state ->
-                            return!
-                                Response.withStatusCode 200 >> Response.ofJson {| Fen = FenParser.toFen state |}
-                                <| ctx
-                        | Error err ->
-                            match err with
-                            | PlayMoveUseCase.GameNotFound ->
-                                return!
-                                    Response.withStatusCode 404 >> Response.ofJson {| Error = "Game not found" |}
-                                    <| ctx
-                            | PlayMoveUseCase.NotYourTurn ->
-                                return!
-                                    Response.withStatusCode 400 >> Response.ofJson {| Error = "Not your turn" |}
-                                    <| ctx
-                            | PlayMoveUseCase.DomainError e ->
-                                return!
-                                    Response.withStatusCode 400 >> Response.ofJson {| Error = sprintf "%A" e |}
-                                    <| ctx
-                            | PlayMoveUseCase.ConcurrencyConflict ->
-                                return!
-                                    Response.withStatusCode 409
-                                    >> Response.ofJson {| Error = "Concurrency conflict" |}
-                                    <| ctx
-                            | PlayMoveUseCase.PersistenceError msg ->
-                                return! Response.withStatusCode 500 >> Response.ofJson {| Error = msg |} <| ctx
+                        | Ok state -> return! respond 200 ({ Fen = FenParser.toFen state }: MoveAccepted) ctx
+                        | Error PlayMoveUseCase.GameNotFound -> return! refuse 404 "Game not found" ctx
+                        | Error PlayMoveUseCase.NotYourTurn -> return! refuse 400 "Not your turn" ctx
+                        | Error (PlayMoveUseCase.DomainError e) -> return! refuse 400 (sprintf "%A" e) ctx
+                        | Error PlayMoveUseCase.ConcurrencyConflict -> return! refuse 409 "Concurrency conflict" ctx
+                        | Error (PlayMoveUseCase.PersistenceError msg) -> return! refuse 500 msg ctx
                 }
         )
 
-    type CreateGameRequestDto = {
-        WhitePlayerId: string
-        BlackPlayerId: string
-    }
-
     let createGameHandler (repo: IGameRepository) (bus: IMessageBus) : HttpHandler =
-        Request.mapJson (fun (reqDto: CreateGameRequestDto) ->
+        readJson (fun (req: CreateGameRequest) ->
             fun ctx ->
                 task {
                     let route = Request.getRoute ctx
                     let gameId = route.GetString "id"
 
-                    if reqDto.WhitePlayerId = reqDto.BlackPlayerId then
-                        return!
-                            Response.withStatusCode 400
-                            >> Response.ofJson {|
-                                Error = "White and Black players must be different"
-                            |}
-                            <| ctx
+                    let snapshotOf state =
+                        GameSnapshot.ofGame gameId req.WhitePlayerId req.BlackPlayerId state
+
+                    if req.WhitePlayerId = req.BlackPlayerId then
+                        return! refuse 400 "White and Black players must be different" ctx
                     else
                         let record = {
                             GameId = gameId
                             State = Game.newGame ()
-                            WhitePlayerId = reqDto.WhitePlayerId
-                            BlackPlayerId = reqDto.BlackPlayerId
+                            WhitePlayerId = req.WhitePlayerId
+                            BlackPlayerId = req.BlackPlayerId
                         }
 
                         let! result = repo.CreateGame record
@@ -159,14 +107,7 @@ module Handlers =
                         match result with
                         | Ok _ ->
                             do! bus.PublishGameUpdated gameId
-
-                            return!
-                                Response.withStatusCode 201
-                                >> Response.ofJson {|
-                                    Message = "Game created"
-                                    GameId = gameId
-                                |}
-                                <| ctx
+                            return! respond 201 (snapshotOf record.State) ctx
                         | Error SaveGameError.ConcurrencyConflict ->
                             let! existingOpt = repo.LoadGame gameId
 
@@ -178,8 +119,6 @@ module Handlers =
                                             Game.newGame () with
                                                 Version = existing.State.Version
                                         }
-                                        WhitePlayerId = reqDto.WhitePlayerId
-                                        BlackPlayerId = reqDto.BlackPlayerId
                                 }
 
                                 let! saveResult = repo.SaveGame (resetRecord, existing.State.Version)
@@ -187,28 +126,10 @@ module Handlers =
                                 match saveResult with
                                 | Ok _ ->
                                     do! bus.PublishGameUpdated gameId
-
-                                    return!
-                                        Response.withStatusCode 200
-                                        >> Response.ofJson {|
-                                            Message = "Game reset"
-                                            GameId = gameId
-                                        |}
-                                        <| ctx
-                                | Error _ ->
-                                    return!
-                                        Response.withStatusCode 500
-                                        >> Response.ofJson {| Error = "Failed to reset game" |}
-                                        <| ctx
-                            | None ->
-                                return!
-                                    Response.withStatusCode 500
-                                    >> Response.ofJson {|
-                                        Error = "Failed to load game for reset"
-                                    |}
-                                    <| ctx
-                        | Error (SaveGameError.PersistenceFailure msg) ->
-                            return! Response.withStatusCode 500 >> Response.ofJson {| Error = msg |} <| ctx
+                                    return! respond 200 (snapshotOf resetRecord.State) ctx
+                                | Error _ -> return! refuse 500 "Failed to reset game" ctx
+                            | None -> return! refuse 500 "Failed to load game for reset" ctx
+                        | Error (SaveGameError.PersistenceFailure msg) -> return! refuse 500 msg ctx
                 }
         )
 
@@ -222,41 +143,10 @@ module Handlers =
 
                 match gameOpt with
                 | Some record ->
-                    let fen = FenParser.toFen record.State
-
-                    let turnChar =
-                        match record.State.ActiveColor with
-                        | White -> "w"
-                        | Black -> "b"
-
-                    let moves =
-                        record.State.History
-                        |> List.rev
-                        |> List.map MoveExtensions.toDto
-                        |> List.toArray
-
-                    let status =
-                        match record.State.Status with
-                        | InProgress -> "InProgress"
-                        | Check _ -> "Check"
-                        | Checkmate w -> sprintf "Checkmate:%A" w
-                        | Stalemate -> "Stalemate"
-                        | Draw r -> sprintf "Draw:%s" r
-
                     return!
-                        Response.withStatusCode 200
-                        >> Response.ofJson {|
-                            GameId = gameId
-                            Fen = fen
-                            Turn = turnChar
-                            WhitePlayerId = record.WhitePlayerId
-                            BlackPlayerId = record.BlackPlayerId
-                            Moves = moves
-                            Status = status
-                        |}
-                        <| ctx
-                | None ->
-                    return!
-                        Response.withStatusCode 404 >> Response.ofJson {| Error = "Game not found" |}
-                        <| ctx
+                        respond
+                            200
+                            (GameSnapshot.ofGame gameId record.WhitePlayerId record.BlackPlayerId record.State)
+                            ctx
+                | None -> return! refuse 404 "Game not found" ctx
             }

@@ -3,7 +3,9 @@ namespace ChessPlatform.WebApi
 open Microsoft.Extensions.Hosting
 open Microsoft.Extensions.Logging
 open Microsoft.AspNetCore.SignalR
+open ChessPlatform.Domain
 open ChessPlatform.Application
+open ChessPlatform.Contracts
 open System.Threading
 
 type MatchmakingBroadcaster(logger: ILogger<MatchmakingBroadcaster>, bus: IMessageBus, hubContext: IHubContext<GameHub>)
@@ -20,33 +22,19 @@ type MatchmakingBroadcaster(logger: ILogger<MatchmakingBroadcaster>, bus: IMessa
                     black
                 )
 
-                do!
-                    hubContext.Clients
-                        .Group("user_" + white)
-                        .SendAsync (
-                            "MatchFound",
-                            {|
-                                GameId = gameId
-                                Role = "white"
-                                WhitePlayerId = white
-                                BlackPlayerId = black
-                            |}
-                        )
+                let notify player color =
+                    let matchFound: MatchFound = {
+                        GameId = gameId
+                        YourColor = color
+                        WhitePlayerId = white
+                        BlackPlayerId = black
+                    }
+
+                    hubContext.Clients.Group("user_" + player).SendAsync (HubMethods.MatchFound, matchFound)
                     |> Async.AwaitTask
 
-                do!
-                    hubContext.Clients
-                        .Group("user_" + black)
-                        .SendAsync (
-                            "MatchFound",
-                            {|
-                                GameId = gameId
-                                Role = "black"
-                                WhitePlayerId = white
-                                BlackPlayerId = black
-                            |}
-                        )
-                    |> Async.AwaitTask
+                do! notify white White
+                do! notify black Black
             with ex ->
                 logger.LogError (ex, "MatchmakingBroadcaster error handling match event")
         }
