@@ -5,6 +5,7 @@ open Microsoft.Extensions.DependencyInjection
 open Falco
 open Falco.Routing
 open ChessPlatform.Application
+open ChessPlatform.Contracts
 open ChessPlatform.Infrastructure
 
 module Program =
@@ -15,7 +16,10 @@ module Program =
     let main args =
         let builder = WebApplication.CreateBuilder (args)
 
-        builder.Services.AddSignalR () |> ignore
+        builder.Services
+            .AddSignalR()
+            .AddJsonProtocol (fun protocol -> protocol.PayloadSerializerOptions <- Json.options)
+        |> ignore
 
         let pgConn =
             builder.Configuration.["ConnectionStrings:Postgres"]
