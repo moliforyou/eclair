@@ -9,6 +9,7 @@
     <Compile Include="Types.fs" />
     <Compile Include="FenParser.fs" />
     <Compile Include="Game.fs" />
+    <Compile Include="San.fs" />
   </ItemGroup>
 
 </Project>
