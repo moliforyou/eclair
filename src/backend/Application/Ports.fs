@@ -2,29 +2,6 @@ namespace ChessPlatform.Application
 
 open ChessPlatform.Domain
 
-type MoveSummaryDto = {
-    From: Position
-    To: Position
-    Promotion: string option
-}
-
-module MoveExtensions =
-    let toDto (move: Move) : MoveSummaryDto =
-        let fromPos, toPos = Game.moveFromTo move
-
-        let promo =
-            match move with
-            | Promotion (_, _, pt) -> Some (pt.ToString ())
-            | PromotionCapture (_, _, _, pt) -> Some (pt.ToString ())
-            | _ -> None
-
-        {
-            From = fromPos
-            To = toPos
-            Promotion = promo
-        }
-        : MoveSummaryDto
-
 type GameRecord = {
     GameId: string
     State: GameState

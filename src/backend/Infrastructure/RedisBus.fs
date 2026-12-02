@@ -34,8 +34,24 @@ return redis.call('ZPOPMIN', KEYS[1], 2)
         member this.PublishMovePlayed(gameId: string, move: Move) =
             async {
                 let channel = RedisChannel.Literal ($"game:{gameId}:events")
-                let dto = MoveExtensions.toDto move
-                let json = JsonSerializer.Serialize (dto)
+                let from, target = Game.moveFromTo move
+
+                let promotion =
+                    match move with
+                    | Promotion (_, _, piece)
+                    | PromotionCapture (_, _, _, piece) -> Some (string piece)
+                    | Normal _
+                    | Capture _
+                    | Castle _
+                    | EnPassant _ -> None
+
+                let json =
+                    JsonSerializer.Serialize {
+                        From = from
+                        To = target
+                        Promotion = promotion
+                    }
+
                 let! _ = subscriber.PublishAsync (channel, RedisValue json) |> Async.AwaitTask
                 return ()
             }
