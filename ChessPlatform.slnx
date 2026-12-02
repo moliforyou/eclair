@@ -7,6 +7,9 @@
   <Folder Name="/src/backend/BackgroundWorkers/">
     <Project Path="src/backend/BackgroundWorkers/ChessPlatform.BackgroundWorkers.fsproj" />
   </Folder>
+  <Folder Name="/src/backend/Contracts/">
+    <Project Path="src/backend/Contracts/ChessPlatform.Contracts.fsproj" />
+  </Folder>
   <Folder Name="/src/backend/Domain/">
     <Project Path="src/backend/Domain/ChessPlatform.Domain.fsproj" />
   </Folder>
