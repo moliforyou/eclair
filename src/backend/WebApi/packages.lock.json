@@ -18,6 +18,11 @@
         "resolved": "10.1.300",
         "contentHash": "BACHDBo/KL615GifW2wGB8vw3HLraCJb77VN/XVmQZPceNw+Oc+J+McehOo2yHtcr7hABmW4EqZZzVYiR1Z1EQ=="
       },
+      "Elmish": {
+        "type": "Transitive",
+        "resolved": "4.0.1",
+        "contentHash": "6AI++9Ula33yMUG9F83iVrZClurQn5cgriwK7aX9FvlhJFXgRB6IYybD+wx26NNhdPOKQIvfBYZYWwRWWWqJmA=="
+      },
       "Falco.Markup": {
         "type": "Transitive",
         "resolved": "1.4.0",
@@ -26,26 +31,15 @@
           "FSharp.Core": "4.5.2"
         }
       },
-      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+      "Microsoft.JSInterop.WebAssembly": {
         "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "cjWrLkJXK0rs4zofsK4bSdg+jhDLTaxrkXu4gS6Y7MAlCvRyNNgwY/lJi5RDlQOnSZweHqoyvgvbdvQsRIW+hg=="
-      },
-      "Microsoft.Extensions.Logging.Abstractions": {
-        "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "arDBqTgFCyS0EvRV7O3MZturChstm50OJ0y9bDJvAcmEPJm0FFpFyjU/JLYyStNGGey081DvnQYlncNX5SJJGA==",
-        "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "8.0.0"
-        }
+        "resolved": "10.0.15",
+        "contentHash": "/UTg2l5MAipHsPlCXBTfTCCLHUsyVeQM+z+QSStjfbP2b4RCrxl9NoKVZ7Ls9heBUT1/4yRjhMbqojl59A/xew=="
       },
       "Npgsql": {
         "type": "Transitive",
         "resolved": "8.0.6",
-        "contentHash": "KaS6CY5kY2Sd0P00MSeFcOI3t2DiQ4UWG8AuRpVOUeDWITOKfoEEG91DP3cmT6aerixPkjwKgXxnpDxIkDpO6g==",
-        "dependencies": {
-          "Microsoft.Extensions.Logging.Abstractions": "8.0.0"
-        }
+        "contentHash": "KaS6CY5kY2Sd0P00MSeFcOI3t2DiQ4UWG8AuRpVOUeDWITOKfoEEG91DP3cmT6aerixPkjwKgXxnpDxIkDpO6g=="
       },
       "Pipelines.Sockets.Unofficial": {
         "type": "Transitive",
@@ -62,6 +56,15 @@
         "dependencies": {
           "ChessPlatform.Domain": "[1.0.0, )",
           "FSharp.Core": "[10.1.300, )"
+        }
+      },
+      "chessplatform.client": {
+        "type": "Project",
+        "dependencies": {
+          "Bolero": "[0.25.65, )",
+          "ChessPlatform.Domain": "[1.0.0, )",
+          "FSharp.Core": "[10.1.300, )",
+          "Microsoft.AspNetCore.Components.WebAssembly": "[10.0.15, )"
         }
       },
       "chessplatform.contracts": {
@@ -87,6 +90,19 @@
           "StackExchange.Redis": "[2.13.1, )"
         }
       },
+      "Bolero": {
+        "type": "CentralTransitive",
+        "requested": "[0.25.65, )",
+        "resolved": "0.25.65",
+        "contentHash": "19TgTThyjv9uqxIauZlca4rZNCQiqkW0M58lsSt7EDPjiniWYnRz5m+cQtOkJPPECORtP5zO1hEskphjmy6vwQ==",
+        "dependencies": {
+          "Elmish": "[4.0.1, 5.0.0)",
+          "FSharp.Core": "8.0.0",
+          "FSharp.SystemTextJson": "0.19.13",
+          "Microsoft.AspNetCore.Components.WebAssembly": "10.0.0",
+          "Microsoft.JSInterop.WebAssembly": "10.0.0"
+        }
+      },
       "FSharp.SystemTextJson": {
         "type": "CentralTransitive",
         "requested": "[1.4.36, )",
@@ -94,6 +110,15 @@
         "contentHash": "1xLk0SBF1nedD74B77rcArjD2d+DeZwbNI7BVCAyKwIBERo1VoX8Mf4AtX0OV2L3ZeM/XS1b6BuhXCyoh0KBnw==",
         "dependencies": {
           "FSharp.Core": "4.7.0"
+        }
+      },
+      "Microsoft.AspNetCore.Components.WebAssembly": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "YWFk0tbTM25BfeJ2kFuUQ9E2HB0t6GK8jWFm2oIJeTVp3CS7CXGPU/TEpwLvtvK/uQGSX7eL4lpoRQGXgyWJZA==",
+        "dependencies": {
+          "Microsoft.JSInterop.WebAssembly": "10.0.15"
         }
       },
       "Npgsql.FSharp": {
@@ -112,7 +137,6 @@
         "resolved": "2.13.1",
         "contentHash": "jC5wkRe8K6HPoDENUws+fl2d7+GKz+ky8SWEDzYzPx6hHt2EwxWm01gmYPWLzlT49jfYYap0guB5bExtyX9aIQ==",
         "dependencies": {
-          "Microsoft.Extensions.Logging.Abstractions": "8.0.0",
           "Pipelines.Sockets.Unofficial": "2.2.16",
           "System.IO.Hashing": "10.0.2"
         }

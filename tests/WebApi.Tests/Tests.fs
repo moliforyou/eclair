@@ -678,6 +678,51 @@ let broadcasterTests =
         }
     ]
 
+let productionClient () =
+    (new AppFactory (MockRepo (None, Ok ())))
+        .WithWebHostBuilder(fun builder -> builder.UseEnvironment "Production" |> ignore)
+        .CreateClient ()
+
+let isIndexHtml (response: HttpResponseMessage) =
+    task {
+        let! body = response.Content.ReadAsStringAsync ()
+
+        return
+            response.StatusCode = HttpStatusCode.OK
+            && body.Contains "_framework/blazor.webassembly.js"
+    }
+
+[<Tests>]
+let hostingTests =
+    testList "Client hosting in Production" [
+        testTask "GET / and a client route serve the client's index.html" {
+            let client = productionClient ()
+
+            for path in [ "/"; "/games/abc" ] do
+                let! (response: HttpResponseMessage) = client.GetAsync path
+                let! served = isIndexHtml response
+                Expect.isTrue served $"GET {path} should serve index.html, got {response.StatusCode}"
+        }
+
+        testTask "GET /api/unknown and /hubs/unknown are 404s, not index.html" {
+            let client = productionClient ()
+
+            for path in [ "/api/unknown"; "/hubs/unknown" ] do
+                let! (response: HttpResponseMessage) = client.GetAsync path
+                Expect.equal response.StatusCode HttpStatusCode.NotFound $"GET {path}"
+        }
+
+        testTask "POST /hubs/game/negotiate is answered by the hub, not index.html" {
+            let client = productionClient ()
+
+            let! (response: HttpResponseMessage) = client.PostAsync ("/hubs/game/negotiate?negotiateVersion=1", null)
+
+            do! expectStatus response HttpStatusCode.OK
+            let! body = response.Content.ReadAsStringAsync ()
+            Expect.stringContains body "availableTransports" "the hub's negotiate response"
+        }
+    ]
+
 [<EntryPoint>]
 let main args =
-    runTestsWithCLIArgs [] args (testList "WebApi Tests" [ tests; broadcasterTests ])
+    runTestsWithCLIArgs [] args (testList "WebApi Tests" [ tests; broadcasterTests; hostingTests ])
