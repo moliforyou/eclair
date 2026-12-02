@@ -16,6 +16,9 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Show the SDK in use
+        run: dotnet --version
+
       - name: Restore tools
         run: dotnet tool restore
 
