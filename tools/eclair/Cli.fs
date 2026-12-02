@@ -17,6 +17,10 @@ type Command =
     | EnvDoctor
     | Run of release: bool
     | DbReset of dryRun: bool
+    | GameNew of white: string * black: string * moves: Game.MoveArg list
+    | GameMove of gameId: string * move: Game.MoveArg * player: string
+    | GameShow of gameId: string
+    | GameWatch of gameId: string
     | Setup
 
 [<NoEquality; NoComparison>]
@@ -33,6 +37,44 @@ type Entry = {
 let private noArgs command args =
     match args with
     | [] -> Some command
+    | _ -> None
+
+let private isValue (arg: string) = not (arg.StartsWith '-')
+
+type private NewGameFlags = {
+    VsComputer: bool
+    White: string option
+    Black: string option
+    Moves: Game.MoveArg list option
+}
+
+let rec private newGameFlags flags args =
+    match args with
+    | [] -> Some flags
+    | "--vs-computer" :: rest when not flags.VsComputer -> newGameFlags { flags with VsComputer = true } rest
+    | "--white" :: id :: rest when flags.White.IsNone && isValue id -> newGameFlags { flags with White = Some id } rest
+    | "--black" :: id :: rest when flags.Black.IsNone && isValue id -> newGameFlags { flags with Black = Some id } rest
+    | "--moves" :: moves :: rest when flags.Moves.IsNone ->
+        Game.parseMoves moves
+        |> Option.bind (fun moves -> newGameFlags { flags with Moves = Some moves } rest)
+    | _ -> None
+
+let private newGame flags =
+    let white = Option.defaultValue "white" flags.White
+
+    match flags with
+    | { VsComputer = false } ->
+        Some (GameNew (white, Option.defaultValue "black" flags.Black, Option.defaultValue [] flags.Moves))
+    | { Moves = Some _ }
+    | { White = Some _; Black = Some _ } -> None
+    | { Black = Some black } -> Some (GameNew (Game.computer, black, []))
+    | _ -> Some (GameNew (white, Game.computer, []))
+
+let rec private moveArgs positional player args =
+    match args with
+    | [] -> Some (List.rev positional, player)
+    | "--as" :: name :: rest when Option.isNone player && isValue name -> moveArgs positional (Some name) rest
+    | arg :: rest when isValue arg -> moveArgs (arg :: positional) player rest
     | _ -> None
 
 let entries = [
@@ -159,6 +201,42 @@ let entries = [
             function
             | [ "reset" ] -> Some (DbReset false)
             | [ "reset"; "--dry-run" ] -> Some (DbReset true)
+            | _ -> None
+    }
+    {
+        Name = "game"
+        Usage =
+            "game new [--vs-computer] [--white <player>] [--black <player>] [--moves \"e2e4 e7e5 ...\"] | move <id> <from><to>[q|r|b|n] --as <player> | show <id> | watch <id>"
+        Summary = "Create, play, show and watch games through the Runner's HTTP API and SignalR hub on :5000."
+        Details =
+            "new creates a game with a fresh id and prints it. White defaults to the player white and Black to black. --vs-computer makes the side you leave out the player computer, which the Runner moves for. --moves plays the given moves in turn, as White then Black. move plays one move as the given player, which is the id sent in X-User-Id. A move is the from and to squares, plus the promotion piece if any: e2e4, e7e8q. Moves are not SAN, because reading SAN needs the position, and eclair references no app project. show prints the players, the status, the FEN, the board and the moves. watch prints each MovePlayed event the hub sends for the game until Ctrl-C. With --json, watch prints each event as one JSON line before the summary line. Every game command needs the Runner (./eclair run)."
+        Options = [
+            "--vs-computer",
+            "new: the side you leave out of --white and --black is the computer, so give at most one of them. Not with --moves, because the computer replies to each move itself."
+            "--white, --black", "new: the player ids for White and Black."
+            "--moves", "new: moves to play after creating the game, in one argument, separated by spaces."
+            "--as", "move: the player id that plays the move."
+        ]
+        Example = "./eclair game new --white a --black b --moves \"e2e4 e7e5\""
+        Parse =
+            function
+            | "new" :: flags ->
+                newGameFlags
+                    {
+                        VsComputer = false
+                        White = None
+                        Black = None
+                        Moves = None
+                    }
+                    flags
+                |> Option.bind newGame
+            | "move" :: args ->
+                match moveArgs [] None args with
+                | Some ([ id; move ], Some player) ->
+                    Game.parseMove move |> Option.map (fun move -> GameMove (id, move, player))
+                | _ -> None
+            | [ "show"; id ] when isValue id -> Some (GameShow id)
+            | [ "watch"; id ] when isValue id -> Some (GameWatch id)
             | _ -> None
     }
     {

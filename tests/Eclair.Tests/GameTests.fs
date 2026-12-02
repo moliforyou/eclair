@@ -1,0 +1,155 @@
+module GameTests
+
+open Expecto
+open Game
+
+let e2e4 = {
+    From = { File = 4; Rank = 1 }
+    To = { File = 4; Rank = 3 }
+    Promotion = None
+}
+
+let e7e5 = {
+    From = { File = 4; Rank = 6 }
+    To = { File = 4; Rank = 4 }
+    Promotion = None
+}
+
+let e7e8q = {
+    From = { File = 4; Rank = 6 }
+    To = { File = 4; Rank = 7 }
+    Promotion = Some Queen
+}
+
+let b7a8n = {
+    From = { File = 1; Rank = 6 }
+    To = { File = 0; Rank = 7 }
+    Promotion = Some Knight
+}
+
+let rejects text =
+    test $"rejects \"{text}\"" { Expect.isNone (parseMove text) "parsed" }
+
+// Bodies the Runner sent on 2026-12-01: GET /api/games/{id}, and a MovePlayed event from the hub.
+let httpBody =
+    """{"BlackPlayerId":"b","Fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2","GameId":"8827fbfd4c92","Moves":[{"From":{"Item1":4,"Item2":1},"To":{"Item1":4,"Item2":3},"Promotion":null},{"From":{"Item1":4,"Item2":6},"To":{"Item1":4,"Item2":4},"Promotion":null}],"Status":"InProgress","Turn":"w","WhitePlayerId":"a"}"""
+
+let hubPayload =
+    """{"blackPlayerId":"b","fen":"N2qkb1r/2pppppp/2n2n2/8/8/8/1PPPPPPP/RNBQKBNR w KQk - 1 6","moves":[{"from":{"item1":0,"item2":1},"to":{"item1":0,"item2":3},"promotion":null},{"from":{"item1":1,"item2":6},"to":{"item1":1,"item2":4},"promotion":null},{"from":{"item1":0,"item2":3},"to":{"item1":1,"item2":4},"promotion":null},{"from":{"item1":0,"item2":6},"to":{"item1":0,"item2":5},"promotion":null},{"from":{"item1":1,"item2":4},"to":{"item1":0,"item2":5},"promotion":null},{"from":{"item1":2,"item2":7},"to":{"item1":1,"item2":6},"promotion":null},{"from":{"item1":0,"item2":5},"to":{"item1":1,"item2":6},"promotion":null},{"from":{"item1":1,"item2":7},"to":{"item1":2,"item2":5},"promotion":null},{"from":{"item1":1,"item2":6},"to":{"item1":0,"item2":7},"promotion":"Knight"},{"from":{"item1":6,"item2":7},"to":{"item1":5,"item2":5},"promotion":null}],"status":"InProgress","turn":"w","whitePlayerId":"a"}"""
+
+let fields body =
+    match parseJson body with
+    | Some (:? System.Text.Json.Nodes.JsonObject as record) ->
+        record
+        |> Seq.map (fun pair -> pair.Key, (nonNull pair.Value).ToJsonString ())
+        |> Map.ofSeq
+    | _ -> failtest $"not a JSON object: {body}"
+
+let snapshotOf body =
+    parseJson body |> Option.bind readSnapshot |> Flip.Expect.wantSome "a snapshot"
+
+[<Tests>]
+let tests =
+    testList "game" [
+        testList "parseMove" [
+            test "e2e4 is a pawn push from e2 to e4" { Expect.equal (parseMove "e2e4") (Some e2e4) "e2e4" }
+            test "e7e8q promotes to a queen" { Expect.equal (parseMove "e7e8q") (Some e7e8q) "e7e8q" }
+            test "b7a8n promotes to a knight" { Expect.equal (parseMove "b7a8n") (Some b7a8n) "b7a8n" }
+
+            test "formatMove writes what parseMove reads" {
+                for text in [ "e2e4"; "e7e8q"; "b7a8n"; "a1h8"; "h7h8r"; "c2c1b" ] do
+                    Expect.equal (parseMove text |> Option.map formatMove) (Some text) text
+            }
+
+            rejects ""
+            rejects "e2"
+            rejects "e2e"
+            rejects "e2e44"
+            rejects "e9e4"
+            rejects "i2i4"
+            rejects "e2-e4"
+            rejects "E2E4"
+            rejects "e7e8k"
+            rejects "e7e8qq"
+            rejects "Nf3"
+        ]
+
+        testList "moveBody" [
+            test "sends 0-based files and ranks and the promotion letter" {
+                Expect.equal
+                    (fields (moveBody e7e8q))
+                    (Map [
+                        "FromCol", "4"
+                        "FromRow", "6"
+                        "ToCol", "4"
+                        "ToRow", "7"
+                        "Promotion", "\"Q\""
+                    ])
+                    "body"
+            }
+
+            test "sends an empty promotion for a plain move" {
+                Expect.equal (fields (moveBody e2e4) |> Map.find "Promotion") "\"\"" "promotion"
+            }
+        ]
+
+        testList "readSnapshot" [
+            test "reads the PascalCase HTTP body" {
+                let snapshot = snapshotOf httpBody
+
+                Expect.equal snapshot.WhitePlayer "a" "white"
+                Expect.equal snapshot.BlackPlayer "b" "black"
+                Expect.equal snapshot.ToMove White "to move"
+                Expect.equal snapshot.Status "InProgress" "status"
+                Expect.equal snapshot.Moves [ e2e4; e7e5 ] "moves"
+            }
+
+            test "reads the camelCase hub payload, promotion included" {
+                let snapshot = snapshotOf hubPayload
+
+                Expect.equal snapshot.ToMove White "to move"
+
+                Expect.equal
+                    (snapshot.Moves |> List.map formatMove)
+                    [
+                        "a2a4"
+                        "b7b5"
+                        "a4b5"
+                        "a7a6"
+                        "b5a6"
+                        "c8b7"
+                        "a6b7"
+                        "b8c6"
+                        "b7a8n"
+                        "g8f6"
+                    ]
+                    "moves"
+
+                Expect.equal snapshot.Moves[8] b7a8n "the promotion"
+            }
+
+            test "refuses a body without moves" {
+                Expect.isNone
+                    (parseJson
+                        """{"Fen":"x","Turn":"w","WhitePlayerId":"a","BlackPlayerId":"b","Status":"InProgress"}"""
+                     |> Option.bind readSnapshot)
+                    "snapshot"
+            }
+        ]
+
+        test "describe draws the board and numbers the moves" {
+            let lines = describe "g1" (snapshotOf httpBody)
+
+            Expect.contains lines "5  . . . . p . . ." "rank 5"
+            Expect.contains lines "4  . . . . P . . ." "rank 4"
+            Expect.contains lines "   a b c d e f g h" "files"
+            Expect.contains lines "moves: 1. e2e4 e7e5" "moves"
+        }
+
+        test "describeEvent names the last move and who plays next" {
+            Expect.equal
+                (describeEvent (snapshotOf hubPayload))
+                "move 10 g8f6 by b. White (a) to move. InProgress. FEN N2qkb1r/2pppppp/2n2n2/8/8/8/1PPPPPPP/RNBQKBNR w KQk - 1 6"
+                "event line"
+        }
+    ]

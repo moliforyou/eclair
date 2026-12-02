@@ -11,8 +11,14 @@
     <Compile Include="LayerRules.fs" />
     <Compile Include="Analyzers.fs" />
     <Compile Include="Doctor.fs" />
+    <Compile Include="Game.fs" />
     <Compile Include="Cli.fs" />
+    <Compile Include="GameCommands.fs" />
     <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
   </ItemGroup>
 
   <!-- Downloads the analyzers listed in Directory.Packages.props for ./eclair analyze. -->
