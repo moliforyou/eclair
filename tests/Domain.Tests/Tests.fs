@@ -1,31 +1,9 @@
+module Tests
+
 open Expecto
 open Expecto.Flip
-open FsCheck
 open ChessPlatform.Domain
-
-let play (state: GameState) (fromFile, fromRank) (toFile, toRank) =
-    Game.playMove state {
-        From = (fromFile, fromRank)
-        To = (toFile, toRank)
-        Promotion = None
-    }
-
-let playPromo (state: GameState) (fromFile, fromRank) (toFile, toRank) promo =
-    Game.playMove state {
-        From = (fromFile, fromRank)
-        To = (toFile, toRank)
-        Promotion = Some promo
-    }
-
-let unwrap result =
-    match result with
-    | Ok v -> v
-    | Error e -> failwith $"Expected Ok but got Error: {e}"
-
-let expectError result =
-    match result with
-    | Ok _ -> failwith "Expected Error but got Ok"
-    | Error e -> e
+open Helpers
 
 let fenTests =
     testList "FenParser" [
@@ -103,30 +81,14 @@ let pawnTests =
         }
 
         test "capture" {
-            let state =
-                Game.newGame () |> play <| (4, 1) <| (4, 3) |> unwrap |> play
-                <| (3, 6)
-                <| (3, 4)
-                |> unwrap
+            let state = playMoves [ "e4"; "d5" ]
 
             let result = play state (4, 3) (3, 4) |> unwrap
             Expect.equal "" (Map.find (3, 4) result.Board) { Color = White; Type = Pawn }
         }
 
         test "en passant" {
-            let state =
-                Game.newGame () |> play <| (4, 1) <| (4, 3) |> unwrap |> play
-                <| (0, 6)
-                <| (0, 5)
-                |> unwrap
-                |> play
-                <| (4, 3)
-                <| (4, 4)
-                |> unwrap
-                |> play
-                <| (3, 6)
-                <| (3, 4)
-                |> unwrap
+            let state = playMoves [ "e4"; "a6"; "e5"; "d5" ]
 
             let result = play state (4, 4) (3, 5) |> unwrap
             Expect.equal "" (Map.find (3, 5) result.Board) { Color = White; Type = Pawn }
@@ -232,8 +194,7 @@ let kingTests =
             let fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1"
             let state = FenParser.parse fen |> unwrap
 
-            let result =
-                play state (4, 0) (5, 0) |> unwrap |> play <| (0, 6) <| (0, 5) |> unwrap
+            let result = playMovesFrom state [ "Kf1"; "a6" ]
 
             Expect.isFalse "" result.CastlingRights.WhiteKingSide
             Expect.isFalse "" result.CastlingRights.WhiteQueenSide
@@ -252,31 +213,7 @@ let kingTests =
 let statusTests =
     testList "Game Status" [
         test "Scholar's Mate" {
-            let state =
-                Game.newGame () |> play <| (4, 1) <| (4, 3) |> unwrap |> play
-                <| (4, 6)
-                <| (4, 4)
-                |> unwrap
-                |> play
-                <| (5, 0)
-                <| (2, 3)
-                |> unwrap
-                |> play
-                <| (1, 7)
-                <| (2, 5)
-                |> unwrap
-                |> play
-                <| (3, 0)
-                <| (7, 4)
-                |> unwrap
-                |> play
-                <| (6, 7)
-                <| (5, 5)
-                |> unwrap
-                |> play
-                <| (7, 4)
-                <| (5, 6)
-                |> unwrap
+            let state = playMoves [ "e4"; "e5"; "Bc4"; "Nc6"; "Qh5"; "Nf6"; "Qxf7#" ]
 
             Expect.equal "" state.Status (Checkmate White)
         }
@@ -352,9 +289,7 @@ let propertyTests =
             let state = Game.newGame ()
             Expect.isTrue "" (Map.count state.Board <= 32)
 
-            let state2 =
-                state |> play <| (4, 1) <| (4, 3) |> unwrap |> play <| (4, 6) <| (4, 4)
-                |> unwrap
+            let state2 = playMoves [ "e4"; "e5" ]
 
             Expect.isTrue "" (Map.count state2.Board <= 32)
         }
@@ -375,31 +310,7 @@ let propertyTests =
             Expect.equal "" whiteKings 1
             Expect.equal "" blackKings 1
 
-            let mated =
-                Game.newGame () |> play <| (4, 1) <| (4, 3) |> unwrap |> play
-                <| (4, 6)
-                <| (4, 4)
-                |> unwrap
-                |> play
-                <| (5, 0)
-                <| (2, 3)
-                |> unwrap
-                |> play
-                <| (1, 7)
-                <| (2, 5)
-                |> unwrap
-                |> play
-                <| (3, 0)
-                <| (7, 4)
-                |> unwrap
-                |> play
-                <| (6, 7)
-                <| (5, 5)
-                |> unwrap
-                |> play
-                <| (7, 4)
-                <| (5, 6)
-                |> unwrap
+            let mated = playMoves [ "e4"; "e5"; "Bc4"; "Nc6"; "Qh5"; "Nf6"; "Qxf7#" ]
 
             let wk =
                 mated.Board
@@ -448,6 +359,3 @@ let allTests =
         errorTests
         propertyTests
     ]
-
-[<EntryPoint>]
-let main args = runTestsWithCLIArgs [] args allTests
