@@ -22,6 +22,9 @@
   <Folder Name="/src/backend/Runner/">
     <Project Path="src/backend/ChessPlatform.Runner/ChessPlatform.Runner.fsproj" />
   </Folder>
+  <Folder Name="/src/client/">
+    <Project Path="src/client/ChessPlatform.Client.fsproj" />
+  </Folder>
   <Folder Name="/tests/" />
   <Folder Name="/tests/Application.Tests/">
     <Project Path="tests/Application.Tests/ChessPlatform.Application.Tests.fsproj" />
