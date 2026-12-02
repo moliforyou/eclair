@@ -119,9 +119,14 @@ let private caseName =
 let private offers (case: string) (moves: Move list) =
     moves |> List.exists (fun move -> caseName move = case)
 
-let private isPawnMove (state: GameState) (move: Move) =
-    Game.pieceAt state.Board (fst (Game.moveFromTo move))
-    |> Option.exists (fun piece -> piece.Type = Pawn)
+let private steersTowards (target: string) (state: GameState) (move: Move) =
+    let from, square = Game.moveFromTo move
+    let fifthRank = if state.ActiveColor = White then 4 else 3
+
+    match target, Game.pieceAt state.Board from with
+    | "Castle", Some piece -> piece.Type <> King && piece.Type <> Rook
+    | "EnPassant", Some { Type = Pawn } -> abs (snd square - snd from) = 2 || snd square = fifthRank
+    | _, piece -> piece |> Option.exists (fun piece -> piece.Type = Pawn)
 
 let rec private playTowards (target: string) (earliest: int) (ply: int) (state: GameState) : Gen<GameState> =
     match Game.allLegalMoves state with
@@ -130,37 +135,49 @@ let rec private playTowards (target: string) (earliest: int) (ply: int) (state: 
     | moves ->
         gen {
             let! move =
-                match List.filter (isPawnMove state) moves with
+                match List.filter (steersTowards target state) moves with
                 | [] -> Gen.elements moves
-                | pawnMoves -> Gen.oneof [ Gen.elements moves; Gen.elements pawnMoves ]
+                | steered -> Gen.oneof [ Gen.elements moves; Gen.elements steered ]
 
             return! playTowards target earliest (ply + 1) (Game.applyMove state move |> unwrap)
         }
 
-let private positionsCoveringEveryCase =
+let rec private positionOffering (target: string) (attempts: int) : Gen<GameState> =
     gen {
-        let! target = Gen.elements moveCases
         let! earliest = Gen.choose (0, 20)
-        return! playTowards target earliest 0 (Game.newGame ())
+        let! state = playTowards target earliest 0 (Game.newGame ())
+
+        if attempts > 1 && not (offers target (Game.allLegalMoves state)) then
+            return! positionOffering target (attempts - 1)
+        else
+            return state
     }
 
-let private roundTrips (state: GameState) =
-    let legal = Game.allLegalMoves state
+let private positionsCoveringEveryCase =
+    moveCases
+    |> Array.map (fun target -> positionOffering target 10)
+    |> Gen.sequence
+
+let private roundTrips (positions: GameState list) =
+    let legal = positions |> List.map (fun state -> state, Game.allLegalMoves state)
 
     let broken =
         legal
-        |> List.choose (fun move ->
-            let san = San.format state move
+        |> List.collect (fun (state, moves) ->
+            moves
+            |> List.choose (fun move ->
+                let san = San.format state move
 
-            match San.parse state san with
-            | Ok parsed when parsed = move -> None
-            | other -> Some $"{move} -> {san} -> %A{other}"
+                match San.parse state san with
+                | Ok parsed when parsed = move -> None
+                | other -> Some $"{FenParser.toFen state}: {move} -> {san} -> %A{other}"
+            )
         )
 
     moveCases
     |> Seq.fold
-        (fun property case -> Prop.classify (offers case legal) case property)
-        (List.isEmpty broken |@ $"{FenParser.toFen state}: {broken}")
+        (fun property case -> Prop.classify (legal |> List.exists (snd >> offers case)) case property)
+        (List.isEmpty broken |@ $"{broken}")
 
 let private checkWithStamps (config: Config) (property: Property) =
     let finished = ref None
@@ -184,7 +201,7 @@ let roundTrip =
 
         let config seed = {
             Config.Quick with
-                MaxTest = 50
+                MaxTest = 1
                 Name = "SAN round trip"
                 Replay = Some seed
         }

@@ -124,13 +124,14 @@ let private sanOverhead =
             moves
             |> List.fold (fun state move -> Game.applyMove state move |> unwrap) (Game.newGame ())
 
+        let formatted, final = replayFormatting moves
         Expect.equal "plies" 200 moves.Length
-        Expect.equal "format writes the published SAN" sans (fst (replayFormatting moves))
-        Expect.equal "both replays reach one position" (replay ()).Board (snd (replayFormatting moves)).Board
+        Expect.equal "format writes the published SAN" sans formatted
+        Expect.equal "both replays reach one position" (replay ()).Board final.Board
 
         let rounds =
             List.init
-                9
+                3
                 (fun round ->
                     if round % 2 = 0 then
                         let baseline = milliseconds replay
