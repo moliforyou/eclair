@@ -456,7 +456,12 @@ let private portOwner env =
 let rec private newestSource dir =
     let files =
         Directory.GetFiles dir
-        |> Seq.filter (fun file -> file.EndsWith ".fs" || file.EndsWith ".fsi" || file.EndsWith ".fsproj")
+        |> Seq.filter (fun file ->
+            file.EndsWith ".fs"
+            || file.EndsWith ".fsi"
+            || file.EndsWith ".fsproj"
+            || file.Contains $"{Path.DirectorySeparatorChar}wwwroot{Path.DirectorySeparatorChar}"
+        )
         |> Seq.map File.GetLastWriteTimeUtc
 
     let subdirs =
@@ -485,7 +490,10 @@ let private facts env : Doctor.Facts =
 
     let built =
         [ "Debug"; "Release" ]
-        |> List.map (runnerDll env)
+        |> List.collect (fun configuration ->
+            let dll = runnerDll env configuration
+            [ dll; nonNull (Path.ChangeExtension (dll, ".staticwebassets.endpoints.json")) ]
+        )
         |> List.filter File.Exists
         |> List.map File.GetLastWriteTimeUtc
         |> List.sortDescending
@@ -502,7 +510,7 @@ let private facts env : Doctor.Facts =
         Services = if dockerUp then composeServices env else Map.empty
         Port5000 = port5000
         RunnerBuiltAt = Option.map2 min built runnerStartedAt |> Option.orElse built
-        SourcesChangedAt = newestSource (Path.Combine (env.Root, "src/backend"))
+        SourcesChangedAt = newestSource (Path.Combine (env.Root, "src"))
     }
 
 let doctorReport env json command (checks: Doctor.Check list) =
