@@ -10,6 +10,7 @@
     <Compile Include="Helpers.fs" />
     <Compile Include="Tests.fs" />
     <Compile Include="SanTests.fs" />
+    <Compile Include="SanReplayTests.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
 
