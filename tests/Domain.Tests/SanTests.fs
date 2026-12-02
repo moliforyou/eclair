@@ -2,6 +2,8 @@ module SanTests
 
 open Expecto
 open Expecto.Flip
+open FsCheck
+open Microsoft.FSharp.Reflection
 open ChessPlatform.Domain
 open Helpers
 
@@ -108,6 +110,101 @@ let formatIllegal =
         Expect.equal "" "e2e5" (San.format (Game.newGame ()) (Normal ((4, 1), (4, 4))))
     }
 
+let private moveCases = FSharpType.GetUnionCases typeof<Move> |> Array.map _.Name
+
+let private caseName =
+    let tagOf = FSharpValue.PreComputeUnionTagReader typeof<Move>
+    fun (move: Move) -> moveCases[tagOf move]
+
+let private offers (case: string) (moves: Move list) =
+    moves |> List.exists (fun move -> caseName move = case)
+
+let private isPawnMove (state: GameState) (move: Move) =
+    Game.pieceAt state.Board (fst (Game.moveFromTo move))
+    |> Option.exists (fun piece -> piece.Type = Pawn)
+
+let rec private playTowards (target: string) (earliest: int) (ply: int) (state: GameState) : Gen<GameState> =
+    match Game.allLegalMoves state with
+    | [] -> Gen.constant state
+    | moves when ply = 80 || (ply >= earliest && offers target moves) -> Gen.constant state
+    | moves ->
+        gen {
+            let! move =
+                match List.filter (isPawnMove state) moves with
+                | [] -> Gen.elements moves
+                | pawnMoves -> Gen.oneof [ Gen.elements moves; Gen.elements pawnMoves ]
+
+            return! playTowards target earliest (ply + 1) (Game.applyMove state move |> unwrap)
+        }
+
+let private positionsCoveringEveryCase =
+    gen {
+        let! target = Gen.elements moveCases
+        let! earliest = Gen.choose (0, 20)
+        return! playTowards target earliest 0 (Game.newGame ())
+    }
+
+let private roundTrips (state: GameState) =
+    let legal = Game.allLegalMoves state
+
+    let broken =
+        legal
+        |> List.choose (fun move ->
+            let san = San.format state move
+
+            match San.parse state san with
+            | Ok parsed when parsed = move -> None
+            | other -> Some $"{move} -> {san} -> %A{other}"
+        )
+
+    moveCases
+    |> Seq.fold
+        (fun property case -> Prop.classify (offers case legal) case property)
+        (List.isEmpty broken |@ $"{FenParser.toFen state}: {broken}")
+
+let private checkWithStamps (config: Config) (property: Property) =
+    let finished = ref None
+
+    let runner =
+        { new IRunner with
+            member _.OnStartFixture _ = ()
+            member _.OnArguments(_, _, _) = ()
+            member _.OnShrink(_, _) = ()
+
+            member _.OnFinished(name, result) =
+                finished.Value <- Some (Runner.onFinishedToString name result, result)
+        }
+
+    Check.One ({ config with Runner = runner }, property)
+    finished.Value
+
+let roundTrip =
+    test "parse reads back what format writes, for every legal move" {
+        let property = Prop.forAll (Arb.fromGen positionsCoveringEveryCase) roundTrips
+
+        let config seed = {
+            Config.Quick with
+                MaxTest = 50
+                Name = "SAN round trip"
+                Replay = Some seed
+        }
+
+        let seen =
+            Array.init 4 (fun _ -> Random.mkStdGen (System.Random.Shared.NextInt64 ()))
+            |> Array.Parallel.map (fun seed -> checkWithStamps (config seed) property)
+            |> Array.map (fun batch ->
+                match batch with
+                | Some (summary, TestResult.True (data, _)) ->
+                    printfn "%s" summary
+                    data.Stamps |> Seq.collect snd |> Set.ofSeq
+                | Some (summary, _) -> failtest summary
+                | None -> failtest "FsCheck finished without a result"
+            )
+            |> Set.unionMany
+
+        Expect.isEmpty "Move cases that never occurred" (Set.difference (Set.ofArray moveCases) seen)
+    }
+
 [<Tests>]
 let tests =
-    testList "San" [ formatAndParse; lenientParse; rejectedParse; formatIllegal ]
+    testList "San" [ formatAndParse; lenientParse; rejectedParse; formatIllegal; roundTrip ]
