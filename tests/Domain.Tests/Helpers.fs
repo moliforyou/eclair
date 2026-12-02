@@ -25,3 +25,15 @@ let expectError result =
     match result with
     | Ok _ -> failwith "Expected Error but got Ok"
     | Error e -> e
+
+let playMovesFrom (start: GameState) (sans: string list) =
+    sans
+    |> List.fold
+        (fun state san ->
+            match San.parse state san with
+            | Ok move -> Game.applyMove state move |> unwrap
+            | Error e -> failwith $"Could not play {san}: {e}"
+        )
+        start
+
+let playMoves (sans: string list) = playMovesFrom (Game.newGame ()) sans
