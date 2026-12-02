@@ -2,6 +2,7 @@ module CliTests
 
 open Expecto
 open Cli
+open GameTests
 
 let parsed args =
     match parse args with
@@ -29,4 +30,22 @@ let tests =
         parses [ "db"; "reset" ] (Some (DbReset false, false))
         parses [ "db"; "reset"; "--dry-run" ] (Some (DbReset true, false))
         parses [ "db"; "seed" ] None
+        parses [ "game"; "new" ] (Some (GameNew ("white", "black", []), false))
+        parses [ "game"; "new"; "--white"; "a"; "--black"; "b" ] (Some (GameNew ("a", "b", []), false))
+        parses [ "game"; "new"; "--moves"; "e2e4 e7e5" ] (Some (GameNew ("white", "black", [ e2e4; e7e5 ]), false))
+        parses [ "game"; "new"; "--moves"; "e2e4 Nf3" ] None
+        parses [ "game"; "new"; "--white"; "--black" ] None
+        parses [ "game"; "new"; "--vs-computer" ] (Some (GameNew ("white", "computer", []), false))
+        parses [ "game"; "new"; "--vs-computer"; "--white"; "a" ] (Some (GameNew ("a", "computer", []), false))
+        parses [ "game"; "new"; "--vs-computer"; "--black"; "b" ] (Some (GameNew ("computer", "b", []), false))
+        parses [ "game"; "new"; "--vs-computer"; "--white"; "a"; "--black"; "b" ] None
+        parses [ "game"; "new"; "--vs-computer"; "--moves"; "e2e4" ] None
+        parses [ "game"; "move"; "g1"; "e7e8q"; "--as"; "a" ] (Some (GameMove ("g1", e7e8q, "a"), false))
+        parses [ "game"; "move"; "g1"; "--as"; "a"; "e2e4"; "--json" ] (Some (GameMove ("g1", e2e4, "a"), true))
+        parses [ "game"; "move"; "g1"; "e2e4" ] None
+        parses [ "game"; "move"; "g1"; "e9e4"; "--as"; "a" ] None
+        parses [ "game"; "move"; "g1"; "e2e4"; "e7e5"; "--as"; "a" ] None
+        parses [ "game"; "show"; "g1" ] (Some (GameShow "g1", false))
+        parses [ "game"; "show" ] None
+        parses [ "game"; "watch"; "g1"; "--json" ] (Some (GameWatch "g1", true))
     ]

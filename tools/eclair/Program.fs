@@ -813,6 +813,13 @@ let private dbReset env json (command: string) dryRun =
         env.Err.WriteLine $"db reset: {problem}. {fix}"
         1
 
+let private game env json verb : GameCommands.Io = {
+    Out = env.Out
+    Err = env.Err
+    Json = json
+    Command = $"game {verb}"
+}
+
 let run env argv =
     match parse argv with
     | Help None ->
@@ -862,6 +869,10 @@ let run env argv =
         | EnvDoctor -> doctorReport env json name (Doctor.classify (facts env))
         | Run release -> startRunner env json name release
         | DbReset dryRun -> dbReset env json name dryRun
+        | GameNew (white, black, moves) -> GameCommands.newGame (game env json "new") white black moves
+        | GameMove (gameId, move, player) -> GameCommands.playMove (game env json "move") gameId move player
+        | GameShow gameId -> GameCommands.show (game env json "show") gameId
+        | GameWatch gameId -> GameCommands.watch (game env json "watch") gameId
         | Setup ->
             steps [
                 [ step env "Check network access to NuGet, then rerun." "dotnet tool restore" ]
