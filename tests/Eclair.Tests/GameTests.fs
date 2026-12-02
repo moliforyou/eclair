@@ -30,18 +30,27 @@ let b7a8n = {
 let rejects text =
     test $"rejects \"{text}\"" { Expect.isNone (parseMove text) "parsed" }
 
-// Bodies the Runner sent on 2026-12-01: GET /api/games/{id}, and a MovePlayed event from the hub.
+// Bodies the Runner sent on 2026-12-01: GET /api/games/{id} twice, and a MovePlayed event from the hub.
 let httpBody =
-    """{"BlackPlayerId":"b","Fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2","GameId":"8827fbfd4c92","Moves":[{"From":{"Item1":4,"Item2":1},"To":{"Item1":4,"Item2":3},"Promotion":null},{"From":{"Item1":4,"Item2":6},"To":{"Item1":4,"Item2":4},"Promotion":null}],"Status":"InProgress","Turn":"w","WhitePlayerId":"a"}"""
+    """{"gameId":"592a97fcdd08","fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2","turn":"White","whitePlayerId":"a","blackPlayerId":"b","moves":[{"from":{"file":4,"rank":1},"to":{"file":4,"rank":3},"promotion":null},{"from":{"file":4,"rank":6},"to":{"file":4,"rank":4},"promotion":null}],"status":"InProgress"}"""
 
 let hubPayload =
-    """{"blackPlayerId":"b","fen":"N2qkb1r/2pppppp/2n2n2/8/8/8/1PPPPPPP/RNBQKBNR w KQk - 1 6","moves":[{"from":{"item1":0,"item2":1},"to":{"item1":0,"item2":3},"promotion":null},{"from":{"item1":1,"item2":6},"to":{"item1":1,"item2":4},"promotion":null},{"from":{"item1":0,"item2":3},"to":{"item1":1,"item2":4},"promotion":null},{"from":{"item1":0,"item2":6},"to":{"item1":0,"item2":5},"promotion":null},{"from":{"item1":1,"item2":4},"to":{"item1":0,"item2":5},"promotion":null},{"from":{"item1":2,"item2":7},"to":{"item1":1,"item2":6},"promotion":null},{"from":{"item1":0,"item2":5},"to":{"item1":1,"item2":6},"promotion":null},{"from":{"item1":1,"item2":7},"to":{"item1":2,"item2":5},"promotion":null},{"from":{"item1":1,"item2":6},"to":{"item1":0,"item2":7},"promotion":"Knight"},{"from":{"item1":6,"item2":7},"to":{"item1":5,"item2":5},"promotion":null}],"status":"InProgress","turn":"w","whitePlayerId":"a"}"""
+    """{"gameId":"6bd5f492a557","fen":"N2qkb1r/2pppppp/2n2n2/8/8/8/1PPPPPPP/RNBQKBNR w KQk - 1 6","turn":"White","whitePlayerId":"a","blackPlayerId":"b","moves":[{"from":{"file":0,"rank":1},"to":{"file":0,"rank":3},"promotion":null},{"from":{"file":1,"rank":6},"to":{"file":1,"rank":4},"promotion":null},{"from":{"file":0,"rank":3},"to":{"file":1,"rank":4},"promotion":null},{"from":{"file":0,"rank":6},"to":{"file":0,"rank":5},"promotion":null},{"from":{"file":1,"rank":4},"to":{"file":0,"rank":5},"promotion":null},{"from":{"file":2,"rank":7},"to":{"file":1,"rank":6},"promotion":null},{"from":{"file":0,"rank":5},"to":{"file":1,"rank":6},"promotion":null},{"from":{"file":1,"rank":7},"to":{"file":2,"rank":5},"promotion":null},{"from":{"file":1,"rank":6},"to":{"file":0,"rank":7},"promotion":"Knight"},{"from":{"file":6,"rank":7},"to":{"file":5,"rank":5},"promotion":null}],"status":"InProgress"}"""
+
+let checkmateBody =
+    """{"gameId":"cd0deef23952","fen":"rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3","turn":"White","whitePlayerId":"a","blackPlayerId":"b","moves":[{"from":{"file":5,"rank":1},"to":{"file":5,"rank":2},"promotion":null},{"from":{"file":4,"rank":6},"to":{"file":4,"rank":4},"promotion":null},{"from":{"file":6,"rank":1},"to":{"file":6,"rank":3},"promotion":null},{"from":{"file":3,"rank":7},"to":{"file":7,"rank":3},"promotion":null}],"status":{"case":"Checkmate","winner":"Black"}}"""
 
 let fields body =
     match parseJson body with
     | Some (:? System.Text.Json.Nodes.JsonObject as record) ->
         record
-        |> Seq.map (fun pair -> pair.Key, (nonNull pair.Value).ToJsonString ())
+        |> Seq.map (fun pair ->
+            pair.Key,
+            pair.Value
+            |> Option.ofObj
+            |> Option.map _.ToJsonString()
+            |> Option.defaultValue "null"
+        )
         |> Map.ofSeq
     | _ -> failtest $"not a JSON object: {body}"
 
@@ -75,26 +84,24 @@ let tests =
         ]
 
         testList "moveBody" [
-            test "sends 0-based files and ranks and the promotion letter" {
+            test "sends 0-based files and ranks and the promotion piece" {
                 Expect.equal
                     (fields (moveBody e7e8q))
                     (Map [
-                        "FromCol", "4"
-                        "FromRow", "6"
-                        "ToCol", "4"
-                        "ToRow", "7"
-                        "Promotion", "\"Q\""
+                        "from", """{"file":4,"rank":6}"""
+                        "to", """{"file":4,"rank":7}"""
+                        "promotion", "\"Queen\""
                     ])
                     "body"
             }
 
-            test "sends an empty promotion for a plain move" {
-                Expect.equal (fields (moveBody e2e4) |> Map.find "Promotion") "\"\"" "promotion"
+            test "sends a null promotion for a plain move" {
+                Expect.equal (fields (moveBody e2e4) |> Map.find "promotion") "null" "promotion"
             }
         ]
 
         testList "readSnapshot" [
-            test "reads the PascalCase HTTP body" {
+            test "reads the HTTP body" {
                 let snapshot = snapshotOf httpBody
 
                 Expect.equal snapshot.WhitePlayer "a" "white"
@@ -104,7 +111,7 @@ let tests =
                 Expect.equal snapshot.Moves [ e2e4; e7e5 ] "moves"
             }
 
-            test "reads the camelCase hub payload, promotion included" {
+            test "reads the hub payload, promotion included" {
                 let snapshot = snapshotOf hubPayload
 
                 Expect.equal snapshot.ToMove White "to move"
@@ -128,10 +135,14 @@ let tests =
                 Expect.equal snapshot.Moves[8] b7a8n "the promotion"
             }
 
+            test "reads a status with fields as the case and its fields" {
+                Expect.equal (snapshotOf checkmateBody).Status "Checkmate (winner Black)" "status"
+            }
+
             test "refuses a body without moves" {
                 Expect.isNone
                     (parseJson
-                        """{"Fen":"x","Turn":"w","WhitePlayerId":"a","BlackPlayerId":"b","Status":"InProgress"}"""
+                        """{"fen":"x","turn":"White","whitePlayerId":"a","blackPlayerId":"b","status":"InProgress"}"""
                      |> Option.bind readSnapshot)
                     "snapshot"
             }

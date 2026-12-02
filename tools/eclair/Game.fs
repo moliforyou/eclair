@@ -94,22 +94,26 @@ let formatMove move =
     + formatSquare move.To
     + (move.Promotion |> Option.map (letter >> string) |> Option.defaultValue "")
 
+let private wireName piece =
+    promotions
+    |> List.pick (fun (p, _, name) -> if p = piece then Some name else None)
+
 let createBody white black =
     JsonSerializer.Serialize {|
-        WhitePlayerId = white
-        BlackPlayerId = black
+        whitePlayerId = white
+        blackPlayerId = black
     |}
 
 let moveBody move =
+    let square square = {|
+        file = square.File
+        rank = square.Rank
+    |}
+
     JsonSerializer.Serialize {|
-        FromCol = move.From.File
-        FromRow = move.From.Rank
-        ToCol = move.To.File
-        ToRow = move.To.Rank
-        Promotion =
-            move.Promotion
-            |> Option.map (letter >> Char.ToUpperInvariant >> string)
-            |> Option.defaultValue ""
+        from = square move.From
+        ``to`` = square move.To
+        promotion = move.Promotion |> Option.map wireName
     |}
 
 let parseJson (text: string) =
@@ -145,7 +149,7 @@ let errorText node = text "Error" node
 let readFen node = text "Fen" node
 
 let private readSquare node =
-    match number "Item1" node, number "Item2" node with
+    match number "File" node, number "Rank" node with
     | Some file, Some rank when file >= 0 && file <= 7 && rank >= 0 && rank <= 7 -> Some { File = file; Rank = rank }
     | _ -> None
 
@@ -176,8 +180,38 @@ let private readMoves node =
 
 let private readSide node =
     match text "Turn" node with
-    | Some "w" -> Some White
-    | Some "b" -> Some Black
+    | Some "White" -> Some White
+    | Some "Black" -> Some Black
+    | _ -> None
+
+let private readStatus node =
+    let detail (pair: Collections.Generic.KeyValuePair<string, JsonNode | null>) =
+        let shown =
+            match pair.Value with
+            | :? JsonValue as value when value.GetValueKind () = JsonValueKind.String -> value.GetValue<string> ()
+            | null -> "null"
+            | value -> value.ToJsonString ()
+
+        $"{pair.Key} {shown}"
+
+    match field "Status" node with
+    | Some (:? JsonValue) -> text "Status" node
+    | Some (:? JsonObject as status) ->
+        text "Case" status
+        |> Option.map (fun case ->
+            match
+                status
+                |> Seq.choose (fun pair ->
+                    if pair.Key.Equals ("case", StringComparison.OrdinalIgnoreCase) then
+                        None
+                    else
+                        Some (detail pair)
+                )
+                |> List.ofSeq
+            with
+            | [] -> case
+            | details -> $"""{case} ({String.concat ", " details})"""
+        )
     | _ -> None
 
 let readSnapshot node =
@@ -187,7 +221,7 @@ let readSnapshot node =
         text "WhitePlayerId" node,
         text "BlackPlayerId" node,
         readMoves node,
-        text "Status" node
+        readStatus node
     with
     | Some fen, Some side, Some white, Some black, Some moves, Some status ->
         Some {
