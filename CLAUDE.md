@@ -16,6 +16,8 @@ Hooks in `.claude/hooks` format F# after each edit, check layer rules on `.fspro
 - Commit every `packages.lock.json` that a restore changes. CI restores in locked mode and fails on drift.
 - Domain stays pure: no `mutable` and nothing that throws (`failwith`, `raise`, `invalidArg`...). The repo's own analyzer in `tools/analyzers` enforces this as ECLAIR-001 and ECLAIR-002. Use recursion or a fold, and return `Result` or `Option`.
 - Analyzer packages must match the FSharp.Analyzers.SDK of the `fsharp-analyzers` tool in `.config/dotnet-tools.json`. Bump the tool and the packages together.
+- A brief that hands work to another agent names every shared check the change could slow or break, with its current number. `./eclair test --unit` runs in the Stop hook of every session, so give its wall time on main as a limit whenever the work adds tests.
+- When CI fails on something that depends on the machine (SDK or tool versions, preinstalled software, caches), make the log show the difference from a local run before you push a fix. If it doesn't, the same push adds a step that prints it. Call the cause inferred until the log confirms it.
 
 ## Gotchas
 
