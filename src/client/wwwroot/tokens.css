@@ -1,0 +1,59 @@
+/* Every colour, length and font the client uses. Client.Tests fails on a raw one anywhere else. */
+:root {
+  color-scheme: dark;
+
+  --color-void: #030304;
+  --color-matter: #0f1115;
+  --color-text: #ffffff;
+  --color-muted: #94a3b8;
+  --color-faint: rgba(148, 163, 184, 0.6);
+  --color-line: rgba(255, 255, 255, 0.1);
+  --color-line-strong: rgba(255, 255, 255, 0.2);
+  --color-panel: rgba(255, 255, 255, 0.03);
+  --color-field: rgba(0, 0, 0, 0.4);
+  --color-orange: #f7931a;
+  --color-burnt-orange: #ea580c;
+  --color-gold: #ffd600;
+  --color-square-light: #171b22;
+  --color-square-dark: #0f1115;
+  --color-piece-white: var(--color-gold);
+  --color-piece-black: var(--color-orange);
+
+  --gradient-brand: linear-gradient(to right, var(--color-burnt-orange), var(--color-gold));
+  --glow-brand: 0 0 12px rgba(247, 147, 26, 0.6);
+
+  --font-heading: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-pieces: "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", sans-serif;
+
+  --text-2xs: 0.5625rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-title: 3.75rem;
+  --text-piece: 2.25rem;
+
+  --tracking-tight: -0.025em;
+  --tracking-wide: 0.1em;
+  --tracking-wider: 0.2em;
+
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-12: 3rem;
+
+  --radius-field: 0.25rem;
+  --radius-board: 0.75rem;
+  --radius-panel: 1rem;
+  --radius-round: 50%;
+
+  --size-brand-mark: 0.875rem;
+  --size-square: 3rem;
+  --height-header: 4rem;
+  --height-field: 2.75rem;
+  --height-screen: 100vh;
+  --width-hint: 26rem;
+  --width-content: 72rem;
+}

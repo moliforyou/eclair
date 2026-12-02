@@ -9,12 +9,22 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    env:
+      # A private install, so the runner image's preinstalled SDKs and
+      # workload manifests cannot change implicit pack versions.
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/../dotnet
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
+      - name: Show the SDK in use
+        run: |
+          which dotnet
+          dotnet --version
+          ls -R "$(dirname "$(readlink -f "$(which dotnet)")")/sdk-manifests" | head -40
 
       - name: Restore tools
         run: dotnet tool restore

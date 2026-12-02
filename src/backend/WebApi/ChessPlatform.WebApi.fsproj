@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Application\ChessPlatform.Application.fsproj" />
+    <ProjectReference Include="..\..\client\ChessPlatform.Client.fsproj" />
     <ProjectReference Include="..\Contracts\ChessPlatform.Contracts.fsproj" />
     <ProjectReference Include="..\Infrastructure\ChessPlatform.Infrastructure.fsproj" />
   </ItemGroup>

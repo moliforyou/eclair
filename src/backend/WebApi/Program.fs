@@ -1,6 +1,9 @@
 namespace ChessPlatform.WebApi
 
+open System.Threading.Tasks
 open Microsoft.AspNetCore.Builder
+open Microsoft.AspNetCore.Hosting
+open Microsoft.AspNetCore.Http
 open Microsoft.Extensions.DependencyInjection
 open Falco
 open Falco.Routing
@@ -15,6 +18,10 @@ module Program =
     [<EntryPoint>]
     let main args =
         let builder = WebApplication.CreateBuilder (args)
+
+        // Only Development reads the build's static web assets manifest by default, and the Runner
+        // starts in Production. Without this, Production serves /_framework but not index.html.
+        builder.WebHost.UseStaticWebAssets () |> ignore
 
         builder.Services
             .AddSignalR()
@@ -60,6 +67,19 @@ module Program =
 
         app.UseEndpoints (fun endpoints -> endpoints.MapHub<GameHub> ("/hubs/game") |> ignore)
         |> ignore
+
+        app.MapStaticAssets () |> ignore
+
+        let notFound =
+            RequestDelegate (fun context ->
+                context.Response.StatusCode <- StatusCodes.Status404NotFound
+                Task.CompletedTask
+            )
+
+        for prefix in [ "/api"; "/hubs" ] do
+            app.MapFallback ($"{prefix}/{{**path}}", notFound) |> ignore
+
+        app.MapFallbackToFile "index.html" |> ignore
 
         app.Run ()
         0
