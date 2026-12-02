@@ -22,7 +22,7 @@ type MatchmakingWorker(logger: ILogger<MatchmakingWorker>, repo: IGameRepository
                         let! pair = bus.DequeueMatchmakingPair ()
 
                         match pair with
-                        | [ (p1, elo1); (p2, elo2) ] when p1 <> p2 ->
+                        | Some ((p1, elo1), (p2, elo2)) ->
                             logger.LogInformation ("MatchmakingWorker: Matched {Player1} and {Player2}", p1, p2)
 
                             let white, black = if rand.Next (2) = 0 then (p1, p2) else (p2, p1)
@@ -57,13 +57,7 @@ type MatchmakingWorker(logger: ILogger<MatchmakingWorker>, repo: IGameRepository
 
                                 do! bus.EnqueueMatchmaking (p1, elo1)
                                 do! bus.EnqueueMatchmaking (p2, elo2)
-                        | [ (p, elo) ] ->
-                            do! bus.EnqueueMatchmaking (p, elo)
-                            do! Async.Sleep 2000
-                        | [ (p1, elo1); (p2, _) ] when p1 = p2 ->
-                            do! bus.EnqueueMatchmaking (p1, elo1)
-                            do! Async.Sleep 2000
-                        | _ -> do! Async.Sleep 2000
+                        | None -> do! Async.Sleep 2000
                     with ex ->
                         logger.LogError (ex, "MatchmakingWorker error in loop")
                         do! Async.Sleep 5000

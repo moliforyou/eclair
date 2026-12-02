@@ -15,13 +15,15 @@ let unwrap =
 type MockMessageBus() =
     let mutable subscribeHandler = None
     let mutable publishedMoves = []
-    let mutable dequeuedPair = []
+    let mutable dequeuedPair = None
+    let mutable dequeueCalls = 0
     let mutable publishedMatch = None
     let mutable enqueuedEntries = []
 
     member _.SubscribeHandler = subscribeHandler
     member _.PublishedMoves = publishedMoves
-    member _.SetDequeuedPair(pair) = dequeuedPair <- pair
+    member _.SetDequeuedPair(pair) = dequeuedPair <- Some pair
+    member _.DequeueCalls = dequeueCalls
     member _.PublishedMatch = publishedMatch
     member _.EnqueuedEntries = enqueuedEntries
 
@@ -55,7 +57,11 @@ type MockMessageBus() =
                     }
             }
 
-        member _.DequeueMatchmakingPair() = async { return dequeuedPair }
+        member _.DequeueMatchmakingPair() =
+            async {
+                dequeueCalls <- dequeueCalls + 1
+                return dequeuedPair
+            }
 
         member _.RemoveFromMatchmakingQueue _ = async { () }
 
@@ -242,7 +248,7 @@ let tests =
 
         testAsync "MatchmakingWorker pairs players and creates a game" {
             let bus = MockMessageBus ()
-            bus.SetDequeuedPair [ ("playerA", 1500); ("playerB", 1520) ]
+            bus.SetDequeuedPair (("playerA", 1500), ("playerB", 1520))
 
             let repo = MockGameRepository (Map.empty)
             let logger = NullLogger<MatchmakingWorker>.Instance
@@ -277,10 +283,8 @@ let tests =
             Expect.equal record.BlackPlayerId black "Black player ID must match record"
         }
 
-        testAsync "MatchmakingWorker requeues when the same player is popped twice" {
+        testAsync "MatchmakingWorker leaves the queue alone when no pair is waiting" {
             let bus = MockMessageBus ()
-            bus.SetDequeuedPair [ ("p1", 1200); ("p1", 1200) ]
-
             let repo = MockGameRepository (Map.empty)
             let logger = NullLogger<MatchmakingWorker>.Instance
 
@@ -291,16 +295,16 @@ let tests =
 
             let mutable retries = 0
 
-            while List.isEmpty bus.EnqueuedEntries && retries < 50 do
+            while bus.DequeueCalls = 0 && retries < 50 do
                 do! Async.Sleep 50
                 retries <- retries + 1
 
             let! _ = Async.AwaitTask (worker.StopAsync (cancellationTokenSource.Token))
 
-            Expect.isNonEmpty bus.EnqueuedEntries "Duplicate player should be requeued, not dropped"
-            Expect.all bus.EnqueuedEntries (fun e -> e = ("p1", 1200)) "Requeued entry should be the popped player"
-            Expect.isTrue bus.PublishedMatch.IsNone "No match should be published for a duplicate pair"
-            Expect.isTrue (Map.isEmpty repo.Games) "No game should be created for a duplicate pair"
+            Expect.isGreaterThan bus.DequeueCalls 0 "Worker should ask the queue for a pair"
+            Expect.isEmpty bus.EnqueuedEntries "Nothing was popped, so nothing should be requeued"
+            Expect.isNone bus.PublishedMatch "No match should be published without a pair"
+            Expect.isTrue (Map.isEmpty repo.Games) "No game should be created without a pair"
         }
     ]
 

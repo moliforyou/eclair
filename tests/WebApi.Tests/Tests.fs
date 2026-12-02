@@ -100,7 +100,7 @@ type MockBus() =
                     }
             }
 
-        member _.DequeueMatchmakingPair() = async { return [] }
+        member _.DequeueMatchmakingPair() = async { return None }
 
         member _.RemoveFromMatchmakingQueue user = async { dequeued <- user :: dequeued }
 
@@ -542,7 +542,7 @@ type SubscribingBus() =
                     }
             }
 
-        member _.DequeueMatchmakingPair() = async { return [] }
+        member _.DequeueMatchmakingPair() = async { return None }
 
         member _.RemoveFromMatchmakingQueue _ = async { () }
 

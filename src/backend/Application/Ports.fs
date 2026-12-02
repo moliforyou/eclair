@@ -56,6 +56,6 @@ type IMessageBus =
 
     abstract member SubscribeMatchFound: handler: (string * string * string -> Async<unit>) -> Async<System.IDisposable>
 
-    abstract member DequeueMatchmakingPair: unit -> Async<(string * int) list>
+    abstract member DequeueMatchmakingPair: unit -> Async<((string * int) * (string * int)) option>
 
     abstract member RemoveFromMatchmakingQueue: userId: string -> Async<unit>
