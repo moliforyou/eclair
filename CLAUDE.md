@@ -22,3 +22,17 @@ Hooks in `.claude/hooks` format F# after each edit, check layer rules on `.fspro
 ## Gotchas
 
 - `tests/Infra.Tests` needs Docker running (Testcontainers); the hooks skip it.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues for `moliforyou/eclair`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+This repo uses the default triage labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This repo uses a single-context layout. See `docs/agents/domain.md`.
