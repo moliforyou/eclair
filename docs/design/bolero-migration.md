@@ -59,11 +59,7 @@ Why: agents should ultimately answer to the compiler, the type system and determ
 
 ## Approaches considered (frontend)
 
-| Approach | Trade-off | Verdict |
-|---|---|---|
-| Falco + htmx (server-rendered) | Simplest, one toolchain; every move is a server round trip | Rejected: owner wants client-side speed |
-| Fable + Feliz (F# → JS, React) | Client-side speed, small/fast startup; keeps a JS toolchain alongside .NET | Rejected: works against "unified" |
-| **Bolero (Blazor WASM)** | Client-side speed, .NET-only, Domain runs unchanged in the browser; first-load runtime download (~1 MB, cached), smaller community | **Chosen** |
+See [ADR 0001: Use Bolero for the client](../adr/0001-use-bolero-for-the-client.md) for the decision and alternatives.
 
 ## Design
 
