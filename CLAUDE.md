@@ -2,9 +2,9 @@
 
 `./eclair --help` lists every command. `./eclair env up` starts Postgres + Redis. `./eclair run` builds `ChessPlatform.Runner`, which hosts WebApi **and** BackgroundWorkers, starts it in the background with its log in `.eclair/runner.log`, and returns once it serves :5000. `./eclair env doctor` names whatever is missing and the command that fixes it, and `./eclair db reset` deletes every game. Running WebApi alone gives no matchmaking or computer opponent.
 
-Active work: the Bolero/CLI migration in `docs/design/bolero-migration.md`. Read it before starting any part of it. `docs/design/bolero-migration-plan.md` is the checklist, one section per PR.
+Active work: the Bolero/CLI migration. Read `docs/design/bolero-migration.md` before starting any part of it. Use [GitHub Issues](https://github.com/moliforyou/eclair/issues?q=is%3Aissue%20is%3Aopen%20label%3Aready-for-agent) for current status and blockers. The historical plan at `docs/design/bolero-migration-plan.md` maps phases to issues and records decisions and measurements.
 
-React is deleted, and the Bolero client arrives in P10, so there is no browser UI until then. Check gameplay with `tests/WebApi.Tests` or by calling the HTTP API on :5000.
+The Bolero client serves the landing page. Browser gameplay starts in P10; until then, use `./eclair game`, `tests/WebApi.Tests`, or the HTTP API on :5000.
 
 Hooks in `.claude/hooks` format F# after each edit, check layer rules on `.fsproj` edits, and run the build, backend unit tests and `./eclair analyze` before you finish. Don't run those yourself; fix what the hooks report.
 

@@ -1,27 +1,29 @@
-# Bolero migration: execution plan
+# Bolero migration: historical execution plan
 
-Goal: carry out `docs/design/bolero-migration.md`. Afterwards a Bolero client shares compiled Domain and Contracts with the server, `./eclair` is the only entry point, and no Node toolchain is left. This file is the checklist. The design doc remains the source of truth for intent and constraints.
+The [migration design](bolero-migration.md) is the source of truth for intent and constraints. This plan preserves the original sequence, phase details, decisions, and measurements. Track current status and blockers in the linked GitHub issues.
+
+At the handoff on 2026-12-11, P1–P8 and F1 had merged. The P8 landing screenshot review moved to [P14 (#26)](https://github.com/moliforyou/eclair/issues/26). The CI dependency unblocker [#20](https://github.com/moliforyou/eclair/issues/20) was closed by [PR #28](https://github.com/moliforyou/eclair/pull/28).
 
 ## What changes, in landing order
 
-| PR | Branch | Depends on | Gated on owner review |
-|---|---|---|---|
-| P1 | `migration/react-reference-shots` | trunk | no |
-| P2 | `migration/delete-react` | P1 | **yes** |
-| P3 | `migration/eclair-core` | P2 | **yes** |
-| P4 | `migration/eclair-env` | P3 | no |
-| P5 | `migration/eclair-game` | P4 | no |
-| P6 | `migration/domain-san` | trunk | no |
-| F1 | `fix/atomic-matchmaking-dequeue` | trunk | no |
-| P7 | `migration/contracts` | P5 | no |
-| P8 | `migration/client-skeleton` | P7 | **yes** |
-| P9 | `migration/eclair-verify` | P8 | no |
-| P10 | `migration/client-live-game` | P9, P6 | **yes** |
-| P11 | `migration/client-moves` | P10 | **yes** |
-| P12 | `migration/client-matchmaking` | P11, F1 | **yes** |
-| P13 | `migration/verify-eclair-skill` | P12 | no |
-| P14 | `migration/baselines-ci-gate` | P13 | **yes** |
-| P15 | `migration/open-source-docs` | P14 | **yes** |
+| Phase | Planned branch | Original dependencies | Owner review | Merged PR or tracking issue |
+|---|---|---|---|---|
+| P1 | `migration/react-reference-shots` | trunk | no | [PR #6](https://github.com/moliforyou/eclair/pull/6) |
+| P2 | `migration/delete-react` | P1 | **yes** | [PR #7](https://github.com/moliforyou/eclair/pull/7) |
+| P3 | `migration/eclair-core` | P2 | **yes** | [PR #8](https://github.com/moliforyou/eclair/pull/8) |
+| P4 | `migration/eclair-env` | P3 | no | [PR #12](https://github.com/moliforyou/eclair/pull/12) |
+| P5 | `migration/eclair-game` | P4 | no | [PR #14](https://github.com/moliforyou/eclair/pull/14) |
+| P6 | `migration/domain-san` | trunk | no | [PR #16](https://github.com/moliforyou/eclair/pull/16), [perf follow-up #17](https://github.com/moliforyou/eclair/pull/17) |
+| F1 | `fix/atomic-matchmaking-dequeue` | trunk | no | [PR #13](https://github.com/moliforyou/eclair/pull/13) |
+| P7 | `migration/contracts` | P5 | no | [PR #15](https://github.com/moliforyou/eclair/pull/15) |
+| P8 | `migration/client-skeleton` | P7 | **yes** | [PR #18](https://github.com/moliforyou/eclair/pull/18) |
+| P9 | `migration/eclair-verify` | P8 | no | [#21](https://github.com/moliforyou/eclair/issues/21) |
+| P10 | `migration/client-live-game` | P9, P6 | **yes** | [#22](https://github.com/moliforyou/eclair/issues/22) |
+| P11 | `migration/client-moves` | P10 | **yes** | [#23](https://github.com/moliforyou/eclair/issues/23) |
+| P12 | `migration/client-matchmaking` | P11, F1 | **yes** | [#24](https://github.com/moliforyou/eclair/issues/24) |
+| P13 | `migration/verify-eclair-skill` | P12 | no | [#25](https://github.com/moliforyou/eclair/issues/25) |
+| P14 | `migration/baselines-ci-gate` | P13 | **yes** | [#26](https://github.com/moliforyou/eclair/issues/26) |
+| P15 | `migration/open-source-docs` | P14 | **yes** | [#27](https://github.com/moliforyou/eclair/issues/27) |
 
 ```
 P1 ── P2 ── P3 ── P4 ── P5 ── P7 ── P8 ── P9 ── P10 ── P11 ── P12 ── P13 ── P14 ── P15
@@ -47,7 +49,7 @@ The prototype lives in the session scratchpad and is throwaway. It used a Bolero
 
 The owner confirmed these on 2026-11-20: delete React early, MIT license, and a first load of about 3.7 MB is acceptable for now.
 
-- **React is deleted right after the reference screenshots (P2).** The design doc deletes it near the end. P7 changes the wire format, which breaks React anyway. Keeping it alive means patching code that will be deleted. Reference images cover visual comparison, and git history keeps the code. Between P2 and P10 there is no browser UI. Gameplay stays covered by `WebApi.Tests` and by `./eclair game`. This follows the **subtract before you add** and **outcome-oriented execution** principles.
+- **React is deleted right after the reference screenshots (P2).** The design doc deletes it near the end. P7 changes the wire format, which breaks React anyway. Keeping it alive means patching code that will be deleted. Reference images cover visual comparison, and git history keeps the code. P8 adds the Bolero landing page; until P10 adds browser gameplay, gameplay stays covered by `WebApi.Tests` and `./eclair game`. This follows the **subtract before you add** and **outcome-oriented execution** principles.
 - **The CLI reads and writes JSON without types.** The design doc says the CLI references no app project, but also that it uses the shared JSON options. Those conflict, because Contracts is an app project. The CLI uses `System.Text.Json.Nodes`. P7's live check proves that the CLI and the server agree on the wire format.
 - **No separate `E2E.Tests` project.** The journeys and screenshot diffs live in the CLI's verify engine. `./eclair test --e2e` runs them. A second test project would run the same journeys twice.
 - **No `db seed` command.** `./eclair game new --moves "e4 e5 ..."` builds any position through the real API, so a seed command adds nothing.
@@ -165,7 +167,7 @@ These are probes on the owner's Mac, 2026-11-20. Each PR remeasures its own base
 - [x] Result: `./eclair run` serves the Bolero landing page on :5000 in Production.
 - [x] Unit: `Client.Tests` adds the guardrail tests. One fails when markup uses a class that is not in `Css` or when the CSS defines a class that is unused. One fails on a raw colour or length outside `tokens.css`, with the allowlist from the design doc. `WebApi.Tests` asserts that `/` returns `index.html`, that `/api/unknown` returns 404, and that `/hubs/game/negotiate` is not the fallback. Deviation: a bare `GET /hubs/game/negotiate` gets a 405 even with no `/hubs` exclusion, because routing prefers the hub's POST endpoint over a fallback. So `WebApi.Tests` checks `/hubs/unknown` for the 404, and checks that the hub answers `POST /hubs/game/negotiate`. Measured at this PR's head: 19 `Client.Tests` and 30 `WebApi.Tests` pass, with the host in Production. Each guard failed on a planted violation, and only that guard failed: a `rogue` class in the markup, an unused `.orphan` rule, `color: #94a3b8`, `padding: 32px`, and an inline `margin-top: 8px`. Removing both 404 fallbacks failed `/api/unknown`, removing only `/hubs` failed `/hubs/unknown`, and removing `UseStaticWebAssets` failed `/`.
 - [x] Live: in Production via `./eclair run`, `curl` returns 200 for `/` and for `/_framework/blazor.webassembly.js`, and 404 for `/api/unknown`. Reload the page, and an edited player id persists. Measured at this PR's head: `/` and `/games/abc` returned 200 `text/html`, `/_framework/blazor.webassembly.js` 200, and `/api/unknown` and `/hubs/unknown` 404. In headless Chromium, a first visit showed and stored `player_c33075`. After the id was changed to `p8-persist-check` and the page reloaded, the input and `localStorage` both held `p8-persist-check`. The page drew 64 squares and 32 pieces with no console error. After a CSS edit, `env doctor` reported the running Runner as older than its sources, and after a restart it passed.
-- [ ] Live: owner reviews a screenshot against `docs/design/reference/react/landing.png`.
+- [ ] Live: owner reviews a screenshot against `docs/design/reference/react/landing.png`. This review is tracked in [P14 (#26)](https://github.com/moliforyou/eclair/issues/26).
 - [x] Perf: metric is cold-load bytes transferred and time to interactive, on a Release build with the prototype's probe. The baseline is React's numbers in P1's `perf.md`. Fail above 5 MB transferred, given 3.6 MB measured for the bare prototype. Measured at this PR's head, in cold runs, with time to interactive taken until the player id input is visible. A Release `dotnet publish` of the Runner transferred 3,631,756 B over 57 requests in all 22 runs, all brotli except `index.html`, against React's 219,280 B. Time to interactive had a median of 208 ms (205 to 222 ms) over 11 runs, against React's 132.5 ms. Another 11 runs, taken at a load average of 4.7, had a median of 267 ms (240 to 320 ms). Three files make up 69% of the bytes: FSharp.Core (995 KB), `dotnet.native.wasm` (977 KB) and CoreLib (521 KB). The trimmer runs in `partial` mode and leaves FSharp.Core whole, at 2,396,953 B in both build and publish output. CoreLib shrinks from 4.9 MB to 1.7 MB. Domain is 40 KB, 9 KB of it P6's SAN. `./eclair run --release` serves the untrimmed build output instead, which transferred 26,652,494 B over 216 requests, each gzip response as large as its file, with a median time to interactive of 269 ms (260 to 321 ms) over 11 runs. The probe used Microsoft.Playwright 1.63.0 with the cached `chromium_headless_shell-1255`, because `chromium-1243` is no longer in the cache. Publishing the Runner needs `-p:ErrorOnDuplicatePublishOutputFiles=false`, because three projects copy an `appsettings.json` to one path. Trunk fails the same way. Started from its publish folder in Production, the published Runner answered 200 for `/` and `/_framework/blazor.webassembly.js` and 404 for `/api/unknown`.
 
 ## P9: `eclair verify` engine
