@@ -7,18 +7,52 @@ open Bolero.Html
 open Microsoft.JSInterop
 open ChessPlatform.Domain
 
-type Model = { PlayerId: string; Game: GameState }
-
-type Msg = PlayerIdEdited of string
-
-let init playerId = {
-    PlayerId = playerId
-    Game = Game.newGame ()
+[<NoEquality; NoComparison>]
+type Services = {
+    SavePlayerId: string -> unit
+    PlayComputer: string -> unit
+    LeaveGame: unit -> unit
+    Start: (Msg -> unit) -> unit
 }
 
-let update (savePlayerId: string -> unit) msg model =
+let init playerId = Model.init playerId
+
+let update (services: Services) msg model =
     match msg with
-    | PlayerIdEdited id -> { model with PlayerId = id }, Cmd.ofEffect (fun _ -> savePlayerId id)
+    | PlayerIdEdited id -> { model with PlayerId = id }, Cmd.ofEffect (fun _ -> services.SavePlayerId id)
+    | PlayComputer -> { model with Error = None }, Cmd.ofEffect (fun _ -> services.PlayComputer model.PlayerId)
+    | LeaveGame ->
+        {
+            model with
+                Screen = Landing
+                Error = None
+        },
+        Cmd.ofEffect (fun _ -> services.LeaveGame ())
+    | GameStarted (Ok game) ->
+        {
+            model with
+                Screen = Playing game
+                Error = None
+        },
+        Cmd.none
+    | GameStarted (Error problem) -> { model with Error = Some problem }, Cmd.none
+    | Failed problem -> { model with Error = Some problem }, Cmd.none
+    | SnapshotReceived snapshot ->
+        match model.Screen with
+        | Playing game when game.Id = snapshot.GameId ->
+            {
+                model with
+                    Screen = Playing (Model.fromSnapshot snapshot)
+            },
+            Cmd.none
+        | _ -> model, Cmd.none
+    | ConnectionChanged connection -> { model with Connection = connection }, Cmd.none
+    | LatencyMeasured milliseconds ->
+        {
+            model with
+                LatencyMs = Some milliseconds
+        },
+        Cmd.none
 
 let private glyph pieceType =
     match pieceType with
@@ -65,7 +99,150 @@ let private boardView (board: Board) =
                 }
     }
 
-let view model dispatch =
+let private errorView (model: Model) =
+    match model.Error with
+    | Some problem ->
+        p {
+            Css.classes [ Css.Error ]
+            "data-testid" => "error"
+            problem
+        }
+    | None -> empty ()
+
+let private landingView (model: Model) dispatch =
+    let board = (Game.newGame ()).Board
+
+    main {
+        Css.classes [ Css.Landing ]
+
+        h1 {
+            Css.classes [ Css.Title ]
+            "ECLAIR"
+        }
+
+        p {
+            Css.classes [ Css.Subtitle ]
+            "Next-gen neural chess platform"
+        }
+
+        errorView model
+
+        div {
+            Css.classes [ Css.Panels ]
+
+            section {
+                Css.classes [ Css.Panel ]
+
+                label {
+                    Css.classes [ Css.PanelHeading ]
+                    attr.``for`` "player-id"
+                    "Configure player identity"
+                }
+
+                p {
+                    Css.classes [ Css.Hint ]
+                    "Your player ID is used to track active games and pair you in the matchmaking system."
+                }
+
+                input {
+                    Css.classes [ Css.Input ]
+                    attr.id "player-id"
+                    "data-testid" => "player-id"
+                    attr.placeholder "Enter player ID"
+                    bind.input.string model.PlayerId (PlayerIdEdited >> dispatch)
+                }
+
+                div {
+                    Css.classes [ Css.Actions ]
+
+                    button {
+                        Css.classes [ Css.Button ]
+                        "data-testid" => "play-computer"
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch PlayComputer)
+                        "Play Computer"
+                    }
+                }
+            }
+
+            section {
+                Css.classes [ Css.Panel ]
+                boardView board
+            }
+        }
+    }
+
+let private playingView (model: Model) (game: GameSession) dispatch =
+    main {
+        Css.classes [ Css.Landing ]
+
+        errorView model
+
+        div {
+            Css.classes [ Css.Panels ]
+
+            section {
+                Css.classes [ Css.Panel ]
+
+                span {
+                    Css.classes [ Css.Meta ]
+                    "data-testid" => "game-id"
+                    game.Id
+                }
+
+                boardView game.State.Board
+            }
+
+            section {
+                Css.classes [ Css.Panel ]
+
+                h2 {
+                    Css.classes [ Css.PanelHeading ]
+                    "Status"
+                }
+
+                p {
+                    Css.classes [ Css.StatusBanner ]
+                    "data-testid" => "status"
+                    Model.statusText game.State.Status
+                }
+
+                h2 {
+                    Css.classes [ Css.PanelHeading ]
+                    "Move ledger"
+                }
+
+                if List.isEmpty game.Ledger then
+                    p {
+                        Css.classes [ Css.Hint ]
+                        "data-testid" => "ledger"
+                        "No moves yet."
+                    }
+                else
+                    ol {
+                        Css.classes [ Css.Ledger ]
+                        "data-testid" => "ledger"
+
+                        for move in game.Ledger do
+                            li { move }
+                    }
+
+                div {
+                    Css.classes [ Css.Actions ]
+
+                    button {
+                        Css.classes [ Css.Button ]
+                        "data-testid" => "leave-game"
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch LeaveGame)
+                        "Leave Game"
+                    }
+                }
+            }
+        }
+    }
+
+let view (model: Model) dispatch =
     div {
         Css.classes [ Css.Page ]
 
@@ -88,53 +265,30 @@ let view model dispatch =
                     }
                 }
             }
-        }
-
-        main {
-            Css.classes [ Css.Landing ]
-
-            h1 {
-                Css.classes [ Css.Title ]
-                "ECLAIR"
-            }
-
-            p {
-                Css.classes [ Css.Subtitle ]
-                "Next-gen neural chess platform"
-            }
 
             div {
-                Css.classes [ Css.Panels ]
+                Css.classes [ Css.HeaderStatus ]
 
-                section {
-                    Css.classes [ Css.Panel ]
-
-                    label {
-                        Css.classes [ Css.PanelHeading ]
-                        attr.``for`` "player-id"
-                        "Configure player identity"
-                    }
-
-                    p {
-                        Css.classes [ Css.Hint ]
-                        "Your player ID is used to track active games and pair you in the matchmaking system."
-                    }
-
-                    input {
-                        Css.classes [ Css.Input ]
-                        attr.id "player-id"
-                        "data-testid" => "player-id"
-                        attr.placeholder "Enter player ID"
-                        bind.input.string model.PlayerId (PlayerIdEdited >> dispatch)
-                    }
+                span {
+                    Css.classes [ Css.Connection ]
+                    "data-testid" => "connection"
+                    Model.connectionText model.Connection
                 }
 
-                section {
-                    Css.classes [ Css.Panel ]
-                    boardView model.Game.Board
+                span {
+                    Css.classes [ Css.Latency ]
+                    "data-testid" => "latency"
+
+                    match model.LatencyMs with
+                    | Some milliseconds -> $"{milliseconds} ms"
+                    | None -> "—"
                 }
             }
         }
+
+        match model.Screen with
+        | Landing -> landingView model dispatch
+        | Playing game -> playingView model game dispatch
     }
 
 let private playerIdKey = "chess_player_id"
@@ -156,4 +310,17 @@ type App() =
                 save fresh
                 fresh
 
-        Program.mkProgram (fun _ -> init playerId, Cmd.none) (update save) view
+        let origin = js.Invoke<string> ("eval", "window.location.origin")
+        let live = Live origin
+
+        let services: Services = {
+            SavePlayerId = save
+            PlayComputer = live.PlayComputer
+            LeaveGame = live.LeaveGame
+            Start = live.Start
+        }
+
+        Program.mkProgram
+            (fun _ -> init playerId, Cmd.ofEffect (fun dispatch -> services.Start dispatch))
+            (update services)
+            view
