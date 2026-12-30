@@ -72,53 +72,22 @@ let install (out: TextWriter) (err: TextWriter) : int =
         Console.SetOut originalOut
         Console.SetError originalErr
 
-let private withPage (err: TextWriter) (run: IPage -> ResizeArray<string> -> int) : int =
+let private withBrowser (err: TextWriter) (contextCount: int) (run: IPage list -> ResizeArray<string> -> int) : int =
     try
         let playwright = Playwright.CreateAsync().GetAwaiter().GetResult ()
 
         let browser =
             playwright.Chromium.LaunchAsync(BrowserTypeLaunchOptions ()).GetAwaiter().GetResult ()
 
-        let context = browser.NewContextAsync().GetAwaiter().GetResult ()
-        let page = context.NewPageAsync().GetAwaiter().GetResult ()
-        let errors = ResizeArray<string> ()
-        page.PageError.Add (fun message -> errors.Add message)
+        let contexts = [
+            for _ in 1..contextCount -> browser.NewContextAsync().GetAwaiter().GetResult ()
+        ]
 
-        page.Console.Add (fun (message: IConsoleMessage) ->
-            if message.Type = "error" then
-                errors.Add ("console: " + message.Text)
-        )
+        let pages = [ for context in contexts -> context.NewPageAsync().GetAwaiter().GetResult () ]
 
-        page.SetDefaultTimeout timeout |> ignore
-
-        try
-            run page errors
-        finally
-            context.DisposeAsync().AsTask().GetAwaiter().GetResult ()
-            browser.DisposeAsync().AsTask().GetAwaiter().GetResult ()
-            playwright.Dispose ()
-    with error when (error :? PlaywrightException) || (error :? TimeoutException) ->
-        if missingBrowser error.Message then
-            err.WriteLine "verify: the Chromium browser is not installed here. Run ./eclair verify install, then rerun."
-        else
-            err.WriteLine $"verify: the browser failed: {firstLine error.Message}"
-
-        1
-
-let private withTwoPages (err: TextWriter) (run: IPage -> IPage -> ResizeArray<string> -> int) : int =
-    try
-        let playwright = Playwright.CreateAsync().GetAwaiter().GetResult ()
-
-        let browser =
-            playwright.Chromium.LaunchAsync(BrowserTypeLaunchOptions ()).GetAwaiter().GetResult ()
-
-        let contextA = browser.NewContextAsync().GetAwaiter().GetResult ()
-        let pageA = contextA.NewPageAsync().GetAwaiter().GetResult ()
-        let contextB = browser.NewContextAsync().GetAwaiter().GetResult ()
-        let pageB = contextB.NewPageAsync().GetAwaiter().GetResult ()
         let errors = ResizeArray<string> ()
 
-        let watch (page: IPage) =
+        for page in pages do
             page.PageError.Add (fun message -> errors.Add message)
 
             page.Console.Add (fun (message: IConsoleMessage) ->
@@ -128,14 +97,12 @@ let private withTwoPages (err: TextWriter) (run: IPage -> IPage -> ResizeArray<s
 
             page.SetDefaultTimeout timeout |> ignore
 
-        watch pageA
-        watch pageB
-
         try
-            run pageA pageB errors
+            run pages errors
         finally
-            contextA.DisposeAsync().AsTask().GetAwaiter().GetResult ()
-            contextB.DisposeAsync().AsTask().GetAwaiter().GetResult ()
+            for context in contexts do
+                context.DisposeAsync().AsTask().GetAwaiter().GetResult ()
+
             browser.DisposeAsync().AsTask().GetAwaiter().GetResult ()
             playwright.Dispose ()
     with error when (error :? PlaywrightException) || (error :? TimeoutException) ->
@@ -145,6 +112,12 @@ let private withTwoPages (err: TextWriter) (run: IPage -> IPage -> ResizeArray<s
             err.WriteLine $"verify: the browser failed: {firstLine error.Message}"
 
         1
+
+let private withPage (err: TextWriter) (run: IPage -> ResizeArray<string> -> int) : int =
+    withBrowser err 1 (fun pages errors -> run (List.head pages) errors)
+
+let private withTwoPages (err: TextWriter) (run: IPage -> IPage -> ResizeArray<string> -> int) : int =
+    withBrowser err 2 (fun pages errors -> run (List.item 0 pages) (List.item 1 pages) errors)
 
 let private open_ (page: IPage) (path: string) =
     try

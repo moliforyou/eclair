@@ -248,7 +248,7 @@ type private RecordedMove = {
     Move: CoordinateMove
 }
 
-let private services: Main.Services = {
+let private baseServices: Main.Services = {
     SavePlayerId = fun _ -> ()
     PlayComputer = fun _ -> ()
     LeaveGame = fun _ -> ()
@@ -259,24 +259,20 @@ let private services: Main.Services = {
     Start = fun _ -> ()
 }
 
+let private services = baseServices
+
 let private recordingServices () : Main.Services * ResizeArray<RecordedMove> =
     let recorded = ResizeArray<RecordedMove> ()
 
     {
-        SavePlayerId = fun _ -> ()
-        PlayComputer = fun _ -> ()
-        LeaveGame = fun _ -> ()
-        SubmitMove =
-            fun gameId playerId move ->
-                recorded.Add {
-                    GameId = gameId
-                    PlayerId = playerId
-                    Move = move
-                }
-        FindOpponent = fun _ -> ()
-        CancelMatchmaking = fun _ -> ()
-        ResetGame = fun _ _ -> ()
-        Start = fun _ -> ()
+        baseServices with
+            SubmitMove =
+                fun gameId playerId move ->
+                    recorded.Add {
+                        GameId = gameId
+                        PlayerId = playerId
+                        Move = move
+                    }
     },
     recorded
 
@@ -298,14 +294,12 @@ let private actionServices () : Main.Services * RecordedActions =
     }
 
     {
-        SavePlayerId = fun id -> actions.SavedPlayers <- actions.SavedPlayers @ [ id ]
-        PlayComputer = fun id -> actions.ComputerGames <- actions.ComputerGames @ [ id ]
-        LeaveGame = fun () -> ()
-        SubmitMove = fun _ _ _ -> ()
-        FindOpponent = fun id -> actions.QueuedPlayers <- actions.QueuedPlayers @ [ id ]
-        CancelMatchmaking = fun id -> actions.CancelledPlayers <- actions.CancelledPlayers @ [ id ]
-        ResetGame = fun gameId playerId -> actions.ResetGames <- actions.ResetGames @ [ gameId, playerId ]
-        Start = fun _ -> ()
+        baseServices with
+            SavePlayerId = fun id -> actions.SavedPlayers <- actions.SavedPlayers @ [ id ]
+            PlayComputer = fun id -> actions.ComputerGames <- actions.ComputerGames @ [ id ]
+            FindOpponent = fun id -> actions.QueuedPlayers <- actions.QueuedPlayers @ [ id ]
+            CancelMatchmaking = fun id -> actions.CancelledPlayers <- actions.CancelledPlayers @ [ id ]
+            ResetGame = fun gameId playerId -> actions.ResetGames <- actions.ResetGames @ [ gameId, playerId ]
     },
     actions
 

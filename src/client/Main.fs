@@ -57,7 +57,7 @@ let update (services: Services) msg model =
             Cmd.none
         else
             { model with PlayerId = id }, Cmd.ofEffect (fun _ -> services.SavePlayerId id)
-    | PlayComputer -> { model with Error = None }, Cmd.ofEffect (fun _ -> services.PlayComputer model.PlayerId)
+    | PlayComputer
     | PlayAgain ->
         services.PlayComputer model.PlayerId
         { model with Error = None }, Cmd.none
@@ -114,13 +114,7 @@ let update (services: Services) msg model =
                 Command = ""
         },
         Cmd.none
-    | GameStarted (Error problem) ->
-        {
-            model with
-                Queued = false
-                Error = Some problem
-        },
-        Cmd.none
+    | GameStarted (Error problem)
     | Failed problem ->
         {
             model with
