@@ -11,6 +11,7 @@
   --color-line-strong: rgba(255, 255, 255, 0.2);
   --color-panel: rgba(255, 255, 255, 0.03);
   --color-field: rgba(0, 0, 0, 0.4);
+  --color-overlay: rgba(3, 3, 4, 0.82);
   --color-orange: #f7931a;
   --color-burnt-orange: #ea580c;
   --color-gold: #ffd600;
@@ -35,6 +36,7 @@
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-title: 3.75rem;
+  --text-overlay: 1.5rem;
   --text-piece: 2.25rem;
 
   --tracking-tight: -0.025em;

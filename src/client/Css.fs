@@ -41,6 +41,10 @@ type Css =
     | LastMove
     | InCheck
     | PromotionPicker
+    | QueuePanel
+    | BoardFrame
+    | GameOverlay
+    | GameOverTitle
 
 module Css =
     let name css =
@@ -80,6 +84,10 @@ module Css =
         | Css.LastMove -> "last-move"
         | Css.InCheck -> "in-check"
         | Css.PromotionPicker -> "promotion-picker"
+        | Css.QueuePanel -> "queue-panel"
+        | Css.BoardFrame -> "board-frame"
+        | Css.GameOverlay -> "game-overlay"
+        | Css.GameOverTitle -> "game-over-title"
 
     let classes (list: Css list) =
         attr.``class`` (list |> List.map name |> String.concat " ")

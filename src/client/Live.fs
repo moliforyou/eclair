@@ -31,6 +31,8 @@ type Live(origin: string) =
     let mutable dispatch: Msg -> unit = ignore
     let mutable connection: HubConnection option = None
     let mutable currentGame: string option = None
+    let mutable currentPlayer: string option = None
+    let mutable queueWanted = false
     let mutable ping: CancellationTokenSource option = None
 
     let stopPing () =
@@ -47,6 +49,14 @@ type Live(origin: string) =
             | Some gameId ->
                 try
                     do! hub.InvokeAsync (HubMethods.JoinGame, box gameId)
+                with _ ->
+                    ()
+            | None -> ()
+
+            match currentPlayer with
+            | Some playerId ->
+                try
+                    do! hub.InvokeAsync (HubMethods.JoinLobby, box playerId)
                 with _ ->
                     ()
             | None -> ()
@@ -94,6 +104,42 @@ type Live(origin: string) =
         else
             $"{error.Message} ({inner.Message})"
 
+    let fetchSnapshot (gameId: string) =
+        task {
+            try
+                let! response = http.GetAsync (origin + "/api/games/" + Uri.EscapeDataString gameId)
+                use response = response
+                let! text = response.Content.ReadAsStringAsync ()
+
+                if not response.IsSuccessStatusCode then
+                    return Error $"The server answered {int response.StatusCode} while loading game {gameId}: {text}"
+                else
+                    match JsonSerializer.Deserialize<GameSnapshot> (text, Json.options) |> Option.ofObj with
+                    | None -> return Error "The server sent a game that eclair cannot read."
+                    | Some snapshot -> return Ok snapshot
+            with error ->
+                return Error $"Could not load game {gameId}: {failureText error}"
+        }
+
+    let cancelQueue (playerId: string) =
+        task {
+            try
+                queueWanted <- false
+
+                use request =
+                    new HttpRequestMessage (HttpMethod.Delete, origin + "/api/matchmaking")
+
+                request.Headers.Add ("X-User-Id", playerId)
+                let! response = http.SendAsync request
+                use response = response
+                let! text = response.Content.ReadAsStringAsync ()
+
+                if not response.IsSuccessStatusCode then
+                    dispatch (Failed $"Cancel matchmaking failed ({int response.StatusCode}): {text}")
+            with error ->
+                dispatch (Failed $"Could not cancel matchmaking: {failureText error}")
+        }
+
     let build () =
         HubConnectionBuilder()
             .WithUrl(origin + "/hubs/game")
@@ -110,6 +156,22 @@ type Live(origin: string) =
             let hub = build ()
 
             hub.On<GameSnapshot> (HubMethods.MovePlayed, fun snapshot -> dispatch (SnapshotReceived snapshot))
+            |> ignore
+
+            hub.On<MatchFound> (
+                HubMethods.MatchFound,
+                fun matchInfo ->
+                    queueWanted <- false
+
+                    task {
+                        let! loaded = fetchSnapshot matchInfo.GameId
+
+                        match loaded with
+                        | Ok snapshot -> do! enter snapshot
+                        | Error problem -> dispatch (Failed problem)
+                    }
+                    |> ignore
+            )
             |> ignore
 
             hub.add_Reconnecting (fun (_: exn) ->
@@ -184,21 +246,81 @@ type Live(origin: string) =
 
     member _.OpenGame(gameId: string) =
         task {
+            let! loaded = fetchSnapshot gameId
+
+            match loaded with
+            | Ok snapshot -> do! enter snapshot
+            | Error problem -> dispatch (Failed problem)
+        }
+        |> ignore
+
+    member _.FindOpponent(playerId: string) =
+        task {
             try
-                let! response = http.GetAsync (origin + "/api/games/" + Uri.EscapeDataString gameId)
+                currentPlayer <- Some playerId
+                queueWanted <- true
+                let! hub = ready.Task
+
+                try
+                    do! hub.InvokeAsync (HubMethods.JoinLobby, box playerId)
+                with _ ->
+                    ()
+
+                if not queueWanted then
+                    ()
+                else
+                    use request = new HttpRequestMessage (HttpMethod.Post, origin + "/api/matchmaking")
+
+                    request.Headers.Add ("X-User-Id", playerId)
+                    let body: MatchmakingRequest = { Elo = 1500 }
+
+                    request.Content <-
+                        new StringContent (
+                            JsonSerializer.Serialize (body, Json.options),
+                            Encoding.UTF8,
+                            "application/json"
+                        )
+
+                    let! response = http.SendAsync request
+                    use response = response
+                    let! text = response.Content.ReadAsStringAsync ()
+
+                    if not response.IsSuccessStatusCode then
+                        dispatch (Failed $"Matchmaking failed ({int response.StatusCode}): {text}")
+                    elif not queueWanted then
+                        do! cancelQueue playerId
+            with error ->
+                dispatch (Failed $"Could not join matchmaking: {failureText error}")
+        }
+        |> ignore
+
+    member _.CancelMatchmaking(playerId: string) = cancelQueue playerId |> ignore
+
+    member _.ResetGame (gameId: string) (playerId: string) =
+        task {
+            try
+                let request: CreateGameRequest = {
+                    WhitePlayerId = playerId
+                    BlackPlayerId = "computer"
+                }
+
+                let body = JsonSerializer.Serialize (request, Json.options)
+                use content = new StringContent (body, Encoding.UTF8, "application/json")
+
+                let! response =
+                    http.PostAsync (origin + "/api/games/" + Uri.EscapeDataString gameId + "/create", content)
+
                 use response = response
                 let! text = response.Content.ReadAsStringAsync ()
 
                 if not response.IsSuccessStatusCode then
-                    dispatch (
-                        Failed $"The server answered {int response.StatusCode} while loading game {gameId}: {text}"
-                    )
+                    dispatch (Failed $"Reset Game failed ({int response.StatusCode}): {text}")
                 else
                     match JsonSerializer.Deserialize<GameSnapshot> (text, Json.options) |> Option.ofObj with
                     | None -> dispatch (Failed "The server sent a game that eclair cannot read.")
                     | Some snapshot -> do! enter snapshot
             with error ->
-                dispatch (Failed $"Could not open game {gameId}: {failureText error}")
+                dispatch (Failed $"Could not reset the game: {failureText error}")
         }
         |> ignore
 
@@ -222,4 +344,6 @@ type Live(origin: string) =
         }
         |> ignore
 
-    member _.LeaveGame() = currentGame <- None
+    member _.LeaveGame() =
+        currentGame <- None
+        queueWanted <- false

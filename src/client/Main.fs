@@ -14,6 +14,9 @@ type Services = {
     PlayComputer: string -> unit
     LeaveGame: unit -> unit
     SubmitMove: string -> string -> CoordinateMove -> unit
+    FindOpponent: string -> unit
+    CancelMatchmaking: string -> unit
+    ResetGame: string -> string -> unit
     Start: (Msg -> unit) -> unit
 }
 
@@ -39,8 +42,57 @@ let private submitMove (services: Services) (model: Model) (game: GameSession) (
 
 let update (services: Services) msg model =
     match msg with
-    | PlayerIdEdited id -> { model with PlayerId = id }, Cmd.ofEffect (fun _ -> services.SavePlayerId id)
-    | PlayComputer -> { model with Error = None }, Cmd.ofEffect (fun _ -> services.PlayComputer model.PlayerId)
+    | PlayerIdEdited id ->
+        if model.Queued then
+            let previous = model.PlayerId
+
+            services.SavePlayerId id
+            services.CancelMatchmaking previous
+
+            {
+                model with
+                    PlayerId = id
+                    Queued = false
+            },
+            Cmd.none
+        else
+            { model with PlayerId = id }, Cmd.ofEffect (fun _ -> services.SavePlayerId id)
+    | PlayComputer
+    | PlayAgain ->
+        services.PlayComputer model.PlayerId
+        { model with Error = None }, Cmd.none
+    | FindOpponent ->
+        services.FindOpponent model.PlayerId
+
+        {
+            model with
+                Queued = true
+                Error = None
+        },
+        Cmd.none
+    | CancelMatchmaking ->
+        services.CancelMatchmaking model.PlayerId
+
+        {
+            model with
+                Queued = false
+                Error = None
+        },
+        Cmd.none
+    | ResetGame ->
+        match model.Screen with
+        | Playing game ->
+            services.ResetGame game.Id model.PlayerId
+
+            {
+                model with
+                    Selected = None
+                    PendingPromotion = None
+                    Command = ""
+                    Error = None
+            },
+            Cmd.none
+        | Landing -> model, Cmd.none
     | LeaveGame ->
         {
             model with
@@ -55,14 +107,21 @@ let update (services: Services) msg model =
         {
             model with
                 Screen = Playing game
+                Queued = false
                 Error = None
                 Selected = None
                 PendingPromotion = None
                 Command = ""
         },
         Cmd.none
-    | GameStarted (Error problem) -> { model with Error = Some problem }, Cmd.none
-    | Failed problem -> { model with Error = Some problem }, Cmd.none
+    | GameStarted (Error problem)
+    | Failed problem ->
+        {
+            model with
+                Queued = false
+                Error = Some problem
+        },
+        Cmd.none
     | SnapshotReceived snapshot ->
         match model.Screen with
         | Playing game when game.Id = snapshot.GameId ->
@@ -331,17 +390,50 @@ let private landingView (model: Model) dispatch =
                     bind.input.string model.PlayerId (PlayerIdEdited >> dispatch)
                 }
 
-                div {
-                    Css.classes [ Css.Actions ]
+                if model.Queued then
+                    div {
+                        Css.classes [ Css.QueuePanel ]
+                        "data-testid" => "queue-panel"
 
-                    button {
-                        Css.classes [ Css.Button ]
-                        "data-testid" => "play-computer"
-                        attr.``type`` "button"
-                        on.click (fun _ -> dispatch PlayComputer)
-                        "Play Computer"
+                        span {
+                            Css.classes [ Css.StatusBanner ]
+                            "data-testid" => "queue-status"
+                            "Matching with an Opponent..."
+                        }
+
+                        p {
+                            Css.classes [ Css.Hint ]
+                            $"Your ID: {model.PlayerId}"
+                        }
+
+                        button {
+                            Css.classes [ Css.Button ]
+                            "data-testid" => "cancel-queue"
+                            attr.``type`` "button"
+                            on.click (fun _ -> dispatch CancelMatchmaking)
+                            "Cancel Search"
+                        }
                     }
-                }
+                else
+                    div {
+                        Css.classes [ Css.Actions ]
+
+                        button {
+                            Css.classes [ Css.Button ]
+                            "data-testid" => "play-computer"
+                            attr.``type`` "button"
+                            on.click (fun _ -> dispatch PlayComputer)
+                            "Play Computer"
+                        }
+
+                        button {
+                            Css.classes [ Css.Button ]
+                            "data-testid" => "find-opponent"
+                            attr.``type`` "button"
+                            on.click (fun _ -> dispatch FindOpponent)
+                            "Find Opponent"
+                        }
+                    }
             }
 
             section {
@@ -410,7 +502,57 @@ let private playingView (model: Model) (game: GameSession) dispatch =
                     game.Id
                 }
 
-                boardView model (Some game) dispatch
+                span {
+                    Css.classes [ Css.Meta ]
+                    "data-testid" => "player-color"
+                    Model.colorLabel model.PlayerId game
+                }
+
+                div {
+                    Css.classes [ Css.BoardFrame ]
+
+                    boardView model (Some game) dispatch
+
+                    if Model.isGameOver game.State.Status then
+                        div {
+                            Css.classes [ Css.GameOverlay ]
+                            "data-testid" => "game-over"
+
+                            h2 {
+                                Css.classes [ Css.GameOverTitle ]
+                                "data-testid" => "game-over-title"
+                                Model.resultTitle game.State.Status
+                            }
+
+                            p {
+                                Css.classes [ Css.Hint ]
+                                "data-testid" => "game-over-detail"
+                                Model.resultDetail game.State.Status
+                            }
+
+                            div {
+                                Css.classes [ Css.Actions ]
+
+                                if Model.isComputerGame game then
+                                    button {
+                                        Css.classes [ Css.Button ]
+                                        "data-testid" => "overlay-reset-game"
+                                        attr.``type`` "button"
+                                        on.click (fun _ -> dispatch ResetGame)
+                                        "Reset Game"
+                                    }
+
+                                button {
+                                    Css.classes [ Css.Button ]
+                                    "data-testid" => "play-again"
+                                    attr.``type`` "button"
+                                    on.click (fun _ -> dispatch PlayAgain)
+                                    "Play Again"
+                                }
+                            }
+                        }
+                }
+
                 promotionView model dispatch
 
                 div {
@@ -486,6 +628,15 @@ let private playingView (model: Model) (game: GameSession) dispatch =
 
                 div {
                     Css.classes [ Css.Actions ]
+
+                    if Model.isComputerGame game then
+                        button {
+                            Css.classes [ Css.Button ]
+                            "data-testid" => "reset-game"
+                            attr.``type`` "button"
+                            on.click (fun _ -> dispatch ResetGame)
+                            "Reset Game"
+                        }
 
                     button {
                         Css.classes [ Css.Button ]
@@ -591,6 +742,9 @@ type App() =
             PlayComputer = live.PlayComputer
             LeaveGame = live.LeaveGame
             SubmitMove = live.SubmitMove
+            FindOpponent = live.FindOpponent
+            CancelMatchmaking = live.CancelMatchmaking
+            ResetGame = live.ResetGame
             Start = live.Start
         }
 

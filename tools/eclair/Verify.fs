@@ -17,6 +17,7 @@ let journeys = [
     { Name = "en-passant"; Path = "/" }
     { Name = "promotion"; Path = "/" }
     { Name = "check"; Path = "/" }
+    { Name = "matchmaking"; Path = "/" }
 ]
 
 let stateNames = states |> List.map _.Name

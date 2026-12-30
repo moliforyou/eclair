@@ -38,6 +38,7 @@ type Model = {
     PendingPromotion: PendingPromotion option
     Command: string
     Flipped: bool
+    Queued: bool
 }
 
 type Msg =
@@ -55,6 +56,10 @@ type Msg =
     | CommandEdited of string
     | SubmitCommand
     | FlipPerspective
+    | FindOpponent
+    | CancelMatchmaking
+    | ResetGame
+    | PlayAgain
 
 module Model =
 
@@ -68,6 +73,7 @@ module Model =
         PendingPromotion = None
         Command = ""
         Flipped = false
+        Queued = false
     }
 
     let sideName color =
@@ -102,6 +108,31 @@ module Model =
         if game.WhitePlayerId = playerId then Some White
         elif game.BlackPlayerId = playerId then Some Black
         else None
+
+    let isComputerGame (game: GameSession) =
+        game.WhitePlayerId = "computer" || game.BlackPlayerId = "computer"
+
+    let colorLabel (playerId: string) (game: GameSession) =
+        match playerColor playerId game with
+        | Some color -> $"Playing as {sideName color}"
+        | None -> "Spectating"
+
+    let resultTitle status =
+        match status with
+        | Checkmate White -> "White Wins!"
+        | Checkmate Black -> "Black Wins!"
+        | Stalemate -> "Stalemate"
+        | Draw _ -> "Draw"
+        | InProgress
+        | Check _ -> ""
+
+    let resultDetail status =
+        match status with
+        | Checkmate _ -> "Checkmate - the game is over."
+        | Stalemate -> "No legal moves - stalemate."
+        | Draw reason -> $"Draw: {reason}"
+        | InProgress
+        | Check _ -> ""
 
     let isPlayerTurn (playerId: string) (game: GameSession) =
         not (isGameOver game.State.Status)
