@@ -36,3 +36,7 @@ This repo uses the default triage labels. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 This repo uses a single-context layout. See `docs/agents/domain.md`.
+
+### Verification
+
+Use the project-local `verify-eclair` skill in `.claude/skills/verify-eclair/SKILL.md` to verify gameplay and UI changes through `./eclair`. Its feature map is `.claude/skills/verify-eclair/features/`.
