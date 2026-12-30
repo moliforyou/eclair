@@ -49,10 +49,57 @@ let private playingModel = {
         LatencyMs = Some 12
 }
 
+let private startState, _ = Model.replay []
+
+let private selectionAt (game: GameSession) position : Selection = {
+    From = position
+    Moves =
+        Game.allLegalMoves game.State
+        |> List.filter (fun move -> fst (Game.moveFromTo move) = position)
+}
+
+let private selectedModel = {
+    Model.init "alice" with
+        Screen = Playing (Model.fromSnapshot (snapshot "game_1" []))
+        Selected = Some (selectionAt (Model.fromSnapshot (snapshot "game_1" [])) (6, 0))
+}
+
+let private promotionMoves = [
+    move 0 1 0 3
+    move 7 6 7 5
+    move 0 3 0 4
+    move 7 5 7 4
+    move 0 4 0 5
+    move 6 6 6 5
+    move 0 5 1 6
+    move 6 5 6 4
+]
+
+let private promotionGame =
+    Model.fromSnapshot (snapshot "game_promo" promotionMoves)
+
+let private promotionModel = {
+    Model.init "alice" with
+        Screen = Playing promotionGame
+        Selected = Some (selectionAt promotionGame (1, 6))
+        PendingPromotion = Some { From = (1, 6); To = (0, 7) }
+}
+
+let private checkGame =
+    Model.fromSnapshot (snapshot "game_check" [ move 4 1 4 3; move 5 6 5 4; move 3 0 7 4 ])
+
+let private checkModel = {
+    Model.init "alice" with
+        Screen = Playing checkGame
+}
+
 /// Every screen the client shows. A class that only a missing screen renders reads as unused.
 let private screens = [
     "landing", Main.view (Main.init "alice") ignore
     "playing", Main.view playingModel ignore
+    "selected", Main.view selectedModel ignore
+    "promotion", Main.view promotionModel ignore
+    "check", Main.view checkModel ignore
 
     "error",
     Main.view
@@ -180,16 +227,43 @@ Add a custom property to src/client/wwwroot/tokens.css, then use var(...)"""
         ]
     ]
 
+type private RecordedMove = {
+    GameId: string
+    PlayerId: string
+    Move: CoordinateMove
+}
+
 let private services: Main.Services = {
     SavePlayerId = fun _ -> ()
     PlayComputer = fun _ -> ()
     LeaveGame = fun _ -> ()
+    SubmitMove = fun _ _ _ -> ()
     Start = fun _ -> ()
 }
 
-let private next (model: Model) (msg: Msg) =
+let private recordingServices () : Main.Services * ResizeArray<RecordedMove> =
+    let recorded = ResizeArray<RecordedMove> ()
+
+    {
+        SavePlayerId = fun _ -> ()
+        PlayComputer = fun _ -> ()
+        LeaveGame = fun _ -> ()
+        SubmitMove =
+            fun gameId playerId move ->
+                recorded.Add {
+                    GameId = gameId
+                    PlayerId = playerId
+                    Move = move
+                }
+        Start = fun _ -> ()
+    },
+    recorded
+
+let private nextWith (services: Main.Services) (model: Model) (msg: Msg) =
     let updated, (_: Elmish.Cmd<Msg>) = Main.update services msg model
     updated
+
+let private next (model: Model) (msg: Msg) = nextWith services model msg
 
 let private screenOf (model: Model) =
     match model.Screen with
@@ -265,8 +339,147 @@ let gameTests =
         }
     ]
 
+let private startModel = {
+    Model.init "alice" with
+        Screen = Playing (Model.fromSnapshot (snapshot "game_1" []))
+}
+
+let private moveTests =
+    testList "Moves" [
+        test "selecting a piece yields Domain's legal targets" {
+            let services, recorded = recordingServices ()
+            let selected = nextWith services startModel (SquareClicked (6, 0))
+
+            match selected.Selected with
+            | Some selection ->
+                Expect.equal (Model.selectionTargets selection |> List.sort) [ (5, 2); (7, 2) ] "knight targets from g1"
+            | None -> failtest "expected g1 to be selected"
+
+            Expect.isEmpty recorded "selection sends no move request"
+        }
+
+        test "clicking a legal target emits exactly one move request" {
+            let services, recorded = recordingServices ()
+            let selected = nextWith services startModel (SquareClicked (6, 0))
+            let moved = nextWith services selected (SquareClicked (5, 2))
+
+            Expect.equal recorded.Count 1 "one request"
+            let request = recorded[0]
+            Expect.equal request.GameId "game_1" "game id"
+            Expect.equal request.PlayerId "alice" "player id"
+            Expect.equal request.Move.From { File = 6; Rank = 0 } "from square"
+            Expect.equal request.Move.To { File = 5; Rank = 2 } "to square"
+            Expect.equal request.Move.Promotion None "promotion"
+            Expect.isNone moved.Selected "selection clears"
+            Expect.isNone moved.PendingPromotion "no promotion"
+        }
+
+        test "clicking an illegal square sends no move request" {
+            let services, recorded = recordingServices ()
+            let selected = nextWith services startModel (SquareClicked (6, 0))
+            let rejected = nextWith services selected (SquareClicked (6, 2))
+
+            Expect.isEmpty recorded "no request"
+            Expect.isNone rejected.Selected "selection clears"
+        }
+
+        test "nothing is selectable when it is not the player's turn" {
+            let services, recorded = recordingServices ()
+
+            let blackTurn = {
+                Model.init "alice" with
+                    Screen = Playing (Model.fromSnapshot (snapshot "game_1" [ e2e4 ]))
+            }
+
+            let clicked = nextWith services blackTurn (SquareClicked (6, 0))
+            Expect.isNone clicked.Selected "not selected"
+            Expect.isEmpty recorded "no request"
+
+            let command = nextWith services { blackTurn with Command = "Nf3" } SubmitCommand
+            Expect.isSome command.Error "SAN is rejected out of turn"
+            Expect.isEmpty recorded "no request from SAN out of turn"
+        }
+
+        test "nothing is selectable when the game is over" {
+            let services, recorded = recordingServices ()
+
+            let fool =
+                Model.fromSnapshot (snapshot "game_over" [ move 5 1 5 2; move 4 6 4 4; move 6 1 6 3; move 3 7 7 3 ])
+
+            let model = {
+                Model.init "alice" with
+                    Screen = Playing fool
+            }
+
+            let clicked = nextWith services model (SquareClicked (6, 0))
+            Expect.isNone clicked.Selected "not selected"
+            Expect.isEmpty recorded "no request"
+        }
+
+        test "promotion opens the picker, cancel sends nothing, and a choice submits once" {
+            let services, recorded = recordingServices ()
+
+            let model = {
+                Model.init "alice" with
+                    Screen = Playing promotionGame
+            }
+
+            let selected = nextWith services model (SquareClicked (1, 6))
+            let pending = nextWith services selected (SquareClicked (0, 7))
+            Expect.isSome pending.PendingPromotion "picker opens"
+            Expect.isEmpty recorded "no request before the choice"
+
+            let cancelled = nextWith services pending PromotionCancelled
+            Expect.isNone cancelled.PendingPromotion "picker closes"
+            Expect.isNone cancelled.Selected "selection clears"
+            Expect.isEmpty recorded "cancel sends no request"
+
+            let reopened = nextWith services cancelled (SquareClicked (1, 6))
+            let pendingAgain = nextWith services reopened (SquareClicked (0, 7))
+            let chosen = nextWith services pendingAgain (PromotionChosen Knight)
+
+            Expect.equal recorded.Count 1 "one request"
+            let request = recorded[0]
+            Expect.equal request.Move.From { File = 1; Rank = 6 } "from b7"
+            Expect.equal request.Move.To { File = 0; Rank = 7 } "to a8"
+            Expect.equal request.Move.Promotion (Some Knight) "promotes to knight"
+            Expect.isNone chosen.PendingPromotion "picker closes after choice"
+            Expect.isNone chosen.Selected "selection clears after choice"
+        }
+
+        test "valid SAN submits one move and invalid SAN shows an error with no request" {
+            let validServices, validRecorded = recordingServices ()
+            let typed = nextWith validServices startModel (CommandEdited "Nf3")
+            let moved = nextWith validServices typed SubmitCommand
+
+            Expect.equal validRecorded.Count 1 "one request"
+            let request = validRecorded[0]
+            Expect.equal request.Move.From { File = 6; Rank = 0 } "from g1"
+            Expect.equal request.Move.To { File = 5; Rank = 2 } "to f3"
+            Expect.equal moved.Command "" "command clears"
+            Expect.isNone moved.Error "no error"
+
+            let invalidServices, invalidRecorded = recordingServices ()
+            let typedBad = nextWith invalidServices startModel (CommandEdited "Nf9")
+            let rejected = nextWith invalidServices typedBad SubmitCommand
+
+            Expect.isEmpty invalidRecorded "no request"
+            Expect.isSome rejected.Error "error shown"
+            Expect.equal rejected.Command "Nf9" "command stays for correction"
+        }
+
+        test "flip perspective toggles the board orientation" {
+            let flipped = next startModel FlipPerspective
+            Expect.isTrue flipped.Flipped "flipped"
+
+            let restored = next flipped FlipPerspective
+            Expect.isFalse restored.Flipped "restored"
+        }
+    ]
+
 [<Tests>]
-let allTests = testList "Client Tests" [ classTests; tokenTests; gameTests ]
+let allTests =
+    testList "Client Tests" [ classTests; tokenTests; gameTests; moveTests ]
 
 [<EntryPoint>]
 let main args = runTestsWithCLIArgs [] args allTests
