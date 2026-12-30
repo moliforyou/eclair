@@ -594,9 +594,12 @@
         "type": "Project",
         "dependencies": {
           "Bolero": "[0.25.65, )",
+          "ChessPlatform.Contracts": "[1.0.0, )",
           "ChessPlatform.Domain": "[1.0.0, )",
           "FSharp.Core": "[10.1.300, )",
-          "Microsoft.AspNetCore.Components.WebAssembly": "[10.0.16, )"
+          "FSharp.SystemTextJson": "[1.4.36, )",
+          "Microsoft.AspNetCore.Components.WebAssembly": "[10.0.16, )",
+          "Microsoft.AspNetCore.SignalR.Client": "[10.0.15, )"
         }
       },
       "chessplatform.contracts": {

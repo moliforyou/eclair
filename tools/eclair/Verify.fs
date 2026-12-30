@@ -10,7 +10,7 @@ type Journey = { Name: string; Path: string }
 let states = [ { Name = "landing"; Path = "/" } ]
 
 /// Journeys that `verify drive` can run.
-let journeys = [ { Name = "landing"; Path = "/" } ]
+let journeys = [ { Name = "landing"; Path = "/" }; { Name = "vs-computer"; Path = "/" } ]
 
 let stateNames = states |> List.map _.Name
 let journeyNames = journeys |> List.map _.Name

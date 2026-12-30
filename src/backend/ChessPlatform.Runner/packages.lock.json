@@ -21,6 +21,16 @@
           "FSharp.Core": "4.5.2"
         }
       },
+      "Microsoft.AspNetCore.Http.Connections.Client": {
+        "type": "Transitive",
+        "resolved": "10.0.15",
+        "contentHash": "TxR1UiKDHUrKzVmiPrlF5QWROgk1GqmIAxUioZi1QaLi5fAhAgcjbs1odpoKDSfv8RxJXTPmAoQLgObZwighlg=="
+      },
+      "Microsoft.AspNetCore.SignalR.Client.Core": {
+        "type": "Transitive",
+        "resolved": "10.0.15",
+        "contentHash": "z19Lex/ADfsq2XiJoFV1RkVqgmk3P4HTEzDdQmWHxf0Tv5jhzMZXrIxUIure193M1b0mgsQoLbK3bivcQkqKvw=="
+      },
       "Microsoft.JSInterop.WebAssembly": {
         "type": "Transitive",
         "resolved": "10.0.16",
@@ -60,9 +70,12 @@
         "type": "Project",
         "dependencies": {
           "Bolero": "[0.25.65, )",
+          "ChessPlatform.Contracts": "[1.0.0, )",
           "ChessPlatform.Domain": "[1.0.0, )",
           "FSharp.Core": "[10.1.300, )",
-          "Microsoft.AspNetCore.Components.WebAssembly": "[10.0.16, )"
+          "FSharp.SystemTextJson": "[1.4.36, )",
+          "Microsoft.AspNetCore.Components.WebAssembly": "[10.0.16, )",
+          "Microsoft.AspNetCore.SignalR.Client": "[10.0.15, )"
         }
       },
       "chessplatform.contracts": {
@@ -138,6 +151,16 @@
         "contentHash": "2SnvLKQBKbFTwkA4vSqlVhrpeFkn9JnrHG7JSQ6o8hGgYtC74rXGaMn/YRM4cTRj217fON6lvX83GuPIUjhwsQ==",
         "dependencies": {
           "Microsoft.JSInterop.WebAssembly": "10.0.16"
+        }
+      },
+      "Microsoft.AspNetCore.SignalR.Client": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "mmv6w8Gt10Nqd7kz29V0IqnzrcYUeokmt1nufabfOth50LXYB2KNCzqCAfP9GO+iDc3iRuReX418uAnJjuma/A==",
+        "dependencies": {
+          "Microsoft.AspNetCore.Http.Connections.Client": "10.0.15",
+          "Microsoft.AspNetCore.SignalR.Client.Core": "10.0.15"
         }
       },
       "Npgsql.FSharp": {

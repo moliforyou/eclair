@@ -57,6 +57,25 @@ body {
   text-transform: uppercase;
 }
 
+.header-status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.connection {
+  color: var(--color-muted);
+}
+
+.latency {
+  color: var(--color-faint);
+}
+
 .landing {
   flex: 1;
   width: 100%;
@@ -106,6 +125,7 @@ body {
 }
 
 .panel-heading {
+  margin: 0;
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--color-line);
   font-family: var(--font-mono);
@@ -137,6 +157,70 @@ body {
 .input:focus {
   outline: none;
   border-bottom-color: var(--color-orange);
+}
+
+.error {
+  margin: 0;
+  color: var(--color-orange);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.button {
+  height: var(--height-field);
+  padding: 0 var(--space-6);
+  border: 1px solid var(--color-orange);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.button:hover {
+  border-color: var(--color-gold);
+  color: var(--color-gold);
+}
+
+.status-banner {
+  margin: 0;
+  color: var(--color-gold);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-wide);
+}
+
+.ledger {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.ledger li {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+}
+
+.meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
+  color: var(--color-faint);
 }
 
 .board {

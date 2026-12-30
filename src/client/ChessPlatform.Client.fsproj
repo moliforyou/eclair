@@ -7,17 +7,22 @@
 
   <ItemGroup>
     <Compile Include="Css.fs" />
+    <Compile Include="Model.fs" />
+    <Compile Include="Live.fs" />
     <Compile Include="Main.fs" />
     <Compile Include="Startup.fs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\backend\Domain\ChessPlatform.Domain.fsproj" />
+    <ProjectReference Include="..\backend\Contracts\ChessPlatform.Contracts.fsproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Bolero" />
+    <PackageReference Include="FSharp.SystemTextJson" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
   </ItemGroup>
 
 </Project>

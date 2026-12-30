@@ -3,6 +3,9 @@ module VerifyCommands
 open System
 open System.Diagnostics
 open System.IO
+open System.Net.Http
+open System.Text
+open System.Threading
 open Microsoft.Playwright
 open Png
 
@@ -80,6 +83,12 @@ let private withPage (err: TextWriter) (run: IPage -> ResizeArray<string> -> int
         let page = context.NewPageAsync().GetAwaiter().GetResult ()
         let errors = ResizeArray<string> ()
         page.PageError.Add (fun message -> errors.Add message)
+
+        page.Console.Add (fun (message: IConsoleMessage) ->
+            if message.Type = "error" then
+                errors.Add ("console: " + message.Text)
+        )
+
         page.SetDefaultTimeout timeout |> ignore
 
         try
@@ -88,7 +97,7 @@ let private withPage (err: TextWriter) (run: IPage -> ResizeArray<string> -> int
             context.DisposeAsync().AsTask().GetAwaiter().GetResult ()
             browser.DisposeAsync().AsTask().GetAwaiter().GetResult ()
             playwright.Dispose ()
-    with :? PlaywrightException as error ->
+    with error when (error :? PlaywrightException) || (error :? TimeoutException) ->
         if missingBrowser error.Message then
             err.WriteLine "verify: the Chromium browser is not installed here. Run ./eclair verify install, then rerun."
         else
@@ -114,7 +123,7 @@ let private waitFor (page: IPage) (selector: string) =
     try
         page.Locator(selector).WaitForAsync().GetAwaiter().GetResult ()
         Ok ()
-    with :? PlaywrightException as error ->
+    with error ->
         let first = firstLine error.Message
         Error $"no visible element matches {selector} within {timeout / 1000.0f} s ({first})"
 
@@ -152,6 +161,219 @@ let private findState stateName =
         let names = String.concat ", " Verify.stateNames
         Error $"verify: no state is named {stateName}. Known states: {names}."
 
+let private driveLanding (out: TextWriter) (err: TextWriter) (journeyName: string) (path: string) : int =
+    let clock = Stopwatch.StartNew ()
+
+    withPage
+        err
+        (fun page errors ->
+            match open_ page path with
+            | Error problem ->
+                err.WriteLine $"verify drive {journeyName}: {problem}."
+                1
+            | Ok () ->
+                match settle page with
+                | Error problem ->
+                    err.WriteLine $"verify drive {journeyName}: {problem}."
+                    1
+                | Ok () ->
+                    let playerId =
+                        page.Locator("[data-testid=player-id]").InputValueAsync().GetAwaiter().GetResult ()
+
+                    let squares =
+                        page.Locator("[data-testid=board] > div").CountAsync().GetAwaiter().GetResult ()
+
+                    let problem =
+                        if not (playerId.StartsWith "player_") || playerId.Length <> 13 then
+                            Some $"the player id is \"{playerId}\", expected player_ and 6 hex digits"
+                        elif squares <> 64 then
+                            Some $"the board has {squares} squares, expected 64"
+                        else
+                            match pageErrors errors with
+                            | Ok () -> None
+                            | Error problem -> Some problem
+
+                    match problem with
+                    | Some problem ->
+                        err.WriteLine $"verify drive {journeyName}: {problem}."
+                        1
+                    | None ->
+                        out.WriteLine
+                            $"verify drive {journeyName}: passed (player id {playerId}, 64 squares, no page errors) in {clock.Elapsed.TotalSeconds:F1} s."
+
+                        0
+        )
+
+let private postMove (gameId: string) (playerId: string) (move: Game.MoveArg) =
+    try
+        use http = new HttpClient (Timeout = TimeSpan.FromSeconds 10.0)
+
+        use request =
+            new HttpRequestMessage (HttpMethod.Post, baseUrl + "/api/games/" + gameId + "/move")
+
+        request.Headers.Add ("X-User-Id", playerId)
+        request.Content <- new StringContent (Game.moveBody move, Encoding.UTF8, "application/json")
+        use response = http.Send request
+
+        let body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult ()
+
+        if int response.StatusCode = 200 then
+            Ok ()
+        else
+            Error $"the move API answered {int response.StatusCode}: {body}"
+    with error ->
+        Error $"the move API failed: {firstLine error.Message}"
+
+let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    let clock = Stopwatch.StartNew ()
+
+    withPage
+        err
+        (fun page errors ->
+            match open_ page "/" with
+            | Error problem ->
+                err.WriteLine $"verify drive {journeyName}: {problem}."
+                1
+            | Ok () ->
+                match settle page with
+                | Error problem ->
+                    err.WriteLine $"verify drive {journeyName}: {problem}."
+                    1
+                | Ok () ->
+                    let playerId =
+                        page.Locator("[data-testid=player-id]").InputValueAsync().GetAwaiter().GetResult ()
+
+                    page.Locator("[data-testid=play-computer]").ClickAsync().GetAwaiter().GetResult ()
+                    |> ignore
+
+                    match waitFor page "[data-testid=game-id]", waitFor page "[data-testid=ledger]" with
+                    | Error problem, _
+                    | _, Error problem ->
+                        let shown =
+                            try
+                                let element = page.Locator ("[data-testid=error]")
+
+                                if element.IsVisibleAsync().GetAwaiter().GetResult () then
+                                    element.InnerTextAsync().GetAwaiter().GetResult().Trim ()
+                                else
+                                    ""
+                            with _ ->
+                                ""
+
+                        let scriptErrors = String.concat "; " (List.ofSeq errors)
+
+                        let emptyErrors = String.IsNullOrEmpty scriptErrors
+                        let emptyShown = String.IsNullOrEmpty shown
+
+                        let detail =
+                            match emptyErrors, emptyShown with
+                            | true, true -> ""
+                            | false, true -> $" Page errors: {scriptErrors}."
+                            | true, false -> $" The page shows: {shown}."
+                            | false, false -> $" The page shows: {shown}. Page errors: {scriptErrors}."
+
+                        err.WriteLine $"verify drive {journeyName}: {problem}.{detail}"
+                        1
+                    | Ok (), Ok () ->
+                        let gameId =
+                            page.Locator("[data-testid=game-id]").InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+                        let boardBefore =
+                            page.Locator("[data-testid=board]").InnerHTMLAsync().GetAwaiter().GetResult ()
+
+                        let ledger = page.Locator ("[data-testid=ledger] li")
+
+                        match Game.parseMove "e2e4" with
+                        | None ->
+                            err.WriteLine $"verify drive {journeyName}: e2e4 did not parse as a move."
+                            1
+                        | Some move ->
+                            match postMove gameId playerId move with
+                            | Error problem ->
+                                err.WriteLine $"verify drive {journeyName}: {problem}."
+                                1
+                            | Ok () ->
+                                let replyClock = Stopwatch.StartNew ()
+
+                                let mutable moves = ledger.CountAsync().GetAwaiter().GetResult ()
+
+                                while moves < 2 && replyClock.Elapsed < TimeSpan.FromSeconds 5.0 do
+                                    Thread.Sleep 100
+                                    moves <- ledger.CountAsync().GetAwaiter().GetResult ()
+
+                                if moves < 2 then
+                                    err.WriteLine
+                                        $"verify drive {journeyName}: the computer reply did not reach the ledger within 5 s (the ledger has {moves} moves)."
+
+                                    1
+                                else
+                                    let first = ledger.Nth(0).InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+                                    let second = ledger.Nth(1).InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+                                    let boardAfter =
+                                        page.Locator("[data-testid=board]").InnerHTMLAsync().GetAwaiter().GetResult ()
+
+                                    let connection =
+                                        (page
+                                            .Locator("[data-testid=connection]")
+                                            .InnerTextAsync()
+                                            .GetAwaiter()
+                                            .GetResult ())
+                                            .Trim()
+                                            .ToLowerInvariant ()
+
+                                    let latency =
+                                        (page
+                                            .Locator("[data-testid=latency]")
+                                            .InnerTextAsync()
+                                            .GetAwaiter()
+                                            .GetResult ())
+                                            .Trim ()
+
+                                    let rebuild =
+                                        try
+                                            page
+                                                .EvaluateAsync<int>(
+                                                    "() => DotNet.invokeMethodAsync('ChessPlatform.Client', 'measureLedgerRebuild')"
+                                                )
+                                                .GetAwaiter()
+                                                .GetResult ()
+                                        with _ ->
+                                            -1
+
+                                    let problem =
+                                        if first <> "e4" then
+                                            Some $"the first ledger move is \"{first}\", expected e4"
+                                        elif String.IsNullOrWhiteSpace second then
+                                            Some "the computer reply has no SAN text in the ledger"
+                                        elif boardAfter = boardBefore then
+                                            Some "the board did not change after the moves"
+                                        elif connection <> "connected" then
+                                            Some $"the connection status shows \"{connection}\", expected connected"
+                                        elif not (latency.ToLowerInvariant().EndsWith " ms") || latency = "—" then
+                                            Some $"the latency readout shows \"{latency}\", expected a time in ms"
+                                        elif rebuild < 0 then
+                                            Some "the 200-ply ledger probe did not run in the browser"
+                                        elif rebuild > 10000 then
+                                            Some
+                                                $"the 200-ply ledger rebuild took {rebuild} ms, above the 10000 ms limit for interpreted WASM"
+                                        else
+                                            match pageErrors errors with
+                                            | Ok () -> None
+                                            | Error problem -> Some problem
+
+                                    match problem with
+                                    | Some problem ->
+                                        err.WriteLine $"verify drive {journeyName}: {problem}."
+                                        1
+                                    | None ->
+                                        out.WriteLine
+                                            $"verify drive {journeyName}: passed (game {gameId}, ledger e4 {second}, computer replied in {replyClock.ElapsedMilliseconds} ms, latency {latency}, 200-ply ledger rebuild {rebuild} ms) in {clock.Elapsed.TotalSeconds:F1} s."
+
+                                        0
+        )
+
 let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
     match Verify.journeys |> List.tryFind (fun journey -> journey.Name = journeyName) with
     | None ->
@@ -159,47 +381,9 @@ let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
         err.WriteLine $"verify drive: no journey is named {journeyName}. Known journeys: {names}."
         1
     | Some journey ->
-        let clock = Stopwatch.StartNew ()
-
-        withPage
-            err
-            (fun page errors ->
-                match open_ page journey.Path with
-                | Error problem ->
-                    err.WriteLine $"verify drive {journeyName}: {problem}."
-                    1
-                | Ok () ->
-                    match settle page with
-                    | Error problem ->
-                        err.WriteLine $"verify drive {journeyName}: {problem}."
-                        1
-                    | Ok () ->
-                        let playerId =
-                            page.Locator("[data-testid=player-id]").InputValueAsync().GetAwaiter().GetResult ()
-
-                        let squares =
-                            page.Locator("[data-testid=board] > div").CountAsync().GetAwaiter().GetResult ()
-
-                        let problem =
-                            if not (playerId.StartsWith "player_") || playerId.Length <> 13 then
-                                Some $"the player id is \"{playerId}\", expected player_ and 6 hex digits"
-                            elif squares <> 64 then
-                                Some $"the board has {squares} squares, expected 64"
-                            else
-                                match pageErrors errors with
-                                | Ok () -> None
-                                | Error problem -> Some problem
-
-                        match problem with
-                        | Some problem ->
-                            err.WriteLine $"verify drive {journeyName}: {problem}."
-                            1
-                        | None ->
-                            out.WriteLine
-                                $"verify drive {journeyName}: passed (player id {playerId}, 64 squares, no page errors) in {clock.Elapsed.TotalSeconds:F1} s."
-
-                            0
-            )
+        match journey.Name with
+        | "vs-computer" -> driveVsComputer out err journeyName
+        | _ -> driveLanding out err journeyName journey.Path
 
 let screenshot (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) : int =
     match findState stateName with
