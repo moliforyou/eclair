@@ -48,4 +48,12 @@ let tests =
         parses [ "game"; "show"; "g1" ] (Some (GameShow "g1", false))
         parses [ "game"; "show" ] None
         parses [ "game"; "watch"; "g1"; "--json" ] (Some (GameWatch "g1", true))
+        parses [ "test"; "--e2e" ] (Some (Test E2eSuites, false))
+        parses [ "test"; "--unit"; "--e2e" ] None
+        parses [ "verify"; "install" ] (Some (VerifyInstall, false))
+        parses [ "verify"; "drive"; "landing" ] (Some (VerifyDrive "landing", false))
+        parses [ "verify"; "drive"; "bogus" ] None
+        parses [ "verify"; "screenshot"; "landing"; "--json" ] (Some (VerifyScreenshot "landing", true))
+        parses [ "verify"; "diff"; "landing" ] (Some (VerifyDiff "landing", false))
+        parses [ "verify"; "diff" ] None
     ]

@@ -360,29 +360,79 @@ let private analyze env output =
 
 let private infraSuites = set [ "Infra.Tests" ]
 
-let private suites env scope = [
-    for dir in Directory.GetDirectories (Path.Combine (env.Root, "tests")) |> Array.sort do
-        let isInfra = infraSuites.Contains (nonNull (Path.GetFileName dir))
+let private verifyRun (invoke: TextWriter -> TextWriter -> int) =
+    function
+    | Inherit -> invoke Console.Out Console.Error
+    | Into writer -> invoke writer writer
 
-        let next =
-            if isInfra then
-                "It needs Docker running (Testcontainers). Start Docker, or run ./eclair test --unit to skip it."
-            else
-                "Fix the failing tests above, then rerun ./eclair test --unit."
+let private verifyInstallStep = {
+    Name = "verify install"
+    Next = "Check network access to the Playwright CDN, then rerun ./eclair verify install."
+    Run = verifyRun VerifyCommands.install
+}
 
-        let wanted =
-            match scope with
-            | AllSuites -> true
-            | UnitSuites -> not isInfra
-            | InfraSuites -> isInfra
+let private verifyDriveStep journey = {
+    Name = $"verify drive {journey}"
+    Next =
+        $"Fix the problem above (./eclair verify install if the browser is missing, ./eclair run if the app is down), then rerun ./eclair verify drive {journey}."
+    Run = verifyRun (fun out err -> VerifyCommands.drive out err journey)
+}
 
-        if wanted then
-            for project in Directory.GetFiles (dir, "*.fsproj") do
-                {
-                    step env next $"dotnet test {display env project} --no-build" with
-                        Name = display env dir
-                }
+let private verifyScreenshotStep env state = {
+    Name = $"verify screenshot {state}"
+    Next =
+        $"Fix the problem above (./eclair verify install if the browser is missing, ./eclair run if the app is down), then rerun ./eclair verify screenshot {state}."
+    Run = verifyRun (fun out err -> VerifyCommands.screenshot out err env.Root state)
+}
+
+let private verifyDiffStep env state = {
+    Name = $"verify diff {state}"
+    Next =
+        $"Read the diff image, fix the regression, or capture an intended change with ./eclair verify screenshot {state}."
+    Run = verifyRun (fun out err -> VerifyCommands.diff out err env.Root state)
+}
+
+let private e2eSteps env = [
+    for journey in Verify.journeys do
+        yield {
+            verifyDriveStep journey.Name with
+                Next = "Run ./eclair run, then rerun ./eclair test --e2e."
+        }
+    for state in Verify.stateNames do
+        yield {
+            verifyDiffStep env state with
+                Next =
+                    $"Read the diff image, fix the regression, or capture an intended change with ./eclair verify screenshot {state}."
+        }
 ]
+
+let private suites env scope =
+    match scope with
+    | E2eSuites -> e2eSteps env
+    | _ -> [
+        for dir in Directory.GetDirectories (Path.Combine (env.Root, "tests")) |> Array.sort do
+            let isInfra = infraSuites.Contains (nonNull (Path.GetFileName dir))
+
+            let next =
+                if isInfra then
+                    "It needs Docker running (Testcontainers). Start Docker, or run ./eclair test --unit to skip it."
+                else
+                    "Fix the failing tests above, then rerun ./eclair test --unit."
+
+            let wanted =
+                match scope with
+                | AllSuites -> true
+                | UnitSuites -> not isInfra
+                | InfraSuites -> isInfra
+                | E2eSuites -> false
+
+            if wanted then
+                for project in Directory.GetFiles (dir, "*.fsproj") do
+                    {
+                        step env next $"dotnet test {display env project} --no-build" with
+                            Name = display env dir
+                    }
+      ]
 
 let private layersStep env = {
     Name = "layers"
@@ -881,6 +931,10 @@ let run env argv =
         | GameMove (gameId, move, player) -> GameCommands.playMove (game env json "move") gameId move player
         | GameShow gameId -> GameCommands.show (game env json "show") gameId
         | GameWatch gameId -> GameCommands.watch (game env json "watch") gameId
+        | VerifyInstall -> steps [ [ verifyInstallStep ] ]
+        | VerifyDrive journey -> steps [ [ verifyDriveStep journey ] ]
+        | VerifyScreenshot state -> steps [ [ verifyScreenshotStep env state ] ]
+        | VerifyDiff state -> steps [ [ verifyDiffStep env state ] ]
         | Setup ->
             steps [
                 [ step env "Check network access to NuGet, then rerun." "dotnet tool restore" ]

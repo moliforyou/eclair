@@ -223,4 +223,5 @@ let main args =
             CliTests.tests
             DoctorTests.tests
             DoctorTests.reportTests
+            VerifyTests.tests
         ])
