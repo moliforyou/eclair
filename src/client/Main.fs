@@ -6,16 +6,36 @@ open Bolero
 open Bolero.Html
 open Microsoft.JSInterop
 open ChessPlatform.Domain
+open ChessPlatform.Contracts
 
 [<NoEquality; NoComparison>]
 type Services = {
     SavePlayerId: string -> unit
     PlayComputer: string -> unit
     LeaveGame: unit -> unit
+    SubmitMove: string -> string -> CoordinateMove -> unit
     Start: (Msg -> unit) -> unit
 }
 
 let init playerId = Model.init playerId
+
+let private clearSelection (model: Model) = {
+    model with
+        Selected = None
+        PendingPromotion = None
+}
+
+let private submitMove (services: Services) (model: Model) (game: GameSession) (move: Move) =
+    services.SubmitMove game.Id model.PlayerId (CoordinateMove.ofMove move)
+
+    {
+        model with
+            Selected = None
+            PendingPromotion = None
+            Command = ""
+            Error = None
+    },
+    Cmd.none
 
 let update (services: Services) msg model =
     match msg with
@@ -26,6 +46,9 @@ let update (services: Services) msg model =
             model with
                 Screen = Landing
                 Error = None
+                Selected = None
+                PendingPromotion = None
+                Command = ""
         },
         Cmd.ofEffect (fun _ -> services.LeaveGame ())
     | GameStarted (Ok game) ->
@@ -33,6 +56,9 @@ let update (services: Services) msg model =
             model with
                 Screen = Playing game
                 Error = None
+                Selected = None
+                PendingPromotion = None
+                Command = ""
         },
         Cmd.none
     | GameStarted (Error problem) -> { model with Error = Some problem }, Cmd.none
@@ -43,6 +69,9 @@ let update (services: Services) msg model =
             {
                 model with
                     Screen = Playing (Model.fromSnapshot snapshot)
+                    Selected = None
+                    PendingPromotion = None
+                    Error = None
             },
             Cmd.none
         | _ -> model, Cmd.none
@@ -51,6 +80,111 @@ let update (services: Services) msg model =
         {
             model with
                 LatencyMs = Some milliseconds
+        },
+        Cmd.none
+    | SquareClicked position ->
+        match model.Screen with
+        | Playing game when Model.isPlayerTurn model.PlayerId game && model.PendingPromotion.IsNone ->
+            let legal = Game.allLegalMoves game.State
+
+            match model.Selected with
+            | Some selection when Model.selectionTargets selection |> List.contains position ->
+                let matching =
+                    selection.Moves
+                    |> List.filter (fun move -> snd (Game.moveFromTo move) = position)
+
+                if matching |> List.exists Model.isPromotionMove then
+                    {
+                        model with
+                            PendingPromotion = Some { From = selection.From; To = position }
+                    },
+                    Cmd.none
+                else
+                    match matching with
+                    | move :: _ -> submitMove services model game move
+                    | [] -> clearSelection model, Cmd.none
+            | Some selection when selection.From = position -> clearSelection model, Cmd.none
+            | _ ->
+                match Game.pieceAt game.State.Board position with
+                | Some piece when Some piece.Color = Model.playerColor model.PlayerId game ->
+                    let moves = legal |> List.filter (fun move -> fst (Game.moveFromTo move) = position)
+
+                    {
+                        model with
+                            Selected = Some { From = position; Moves = moves }
+                            PendingPromotion = None
+                            Error = None
+                    },
+                    Cmd.none
+                | _ -> clearSelection model, Cmd.none
+        | _ -> model, Cmd.none
+    | PromotionChosen pieceType ->
+        match model.Screen, model.PendingPromotion, model.Selected with
+        | Playing game, Some pending, Some selection when Model.isPlayerTurn model.PlayerId game ->
+            let matching =
+                selection.Moves
+                |> List.filter (fun move ->
+                    let from, target = Game.moveFromTo move
+
+                    from = pending.From
+                    && target = pending.To
+                    && (
+                        match move with
+                        | Promotion (_, _, promoted)
+                        | PromotionCapture (_, _, _, promoted) -> promoted = pieceType
+                        | _ -> false
+                    )
+                )
+
+            match matching with
+            | move :: _ -> submitMove services model game move
+            | [] -> clearSelection model, Cmd.none
+        | _ -> clearSelection model, Cmd.none
+    | PromotionCancelled -> clearSelection model, Cmd.none
+    | CommandEdited text ->
+        {
+            model with
+                Command = text
+                Error = None
+        },
+        Cmd.none
+    | SubmitCommand ->
+        match model.Screen with
+        | Playing _ when model.PendingPromotion.IsSome ->
+            {
+                model with
+                    Error = Some "Choose a promotion piece or cancel."
+            },
+            Cmd.none
+        | Playing game when not (Model.isPlayerTurn model.PlayerId game) ->
+            {
+                model with
+                    Error = Some "You cannot move now."
+            },
+            Cmd.none
+        | Playing game ->
+            let text = model.Command.Trim ()
+
+            if String.IsNullOrEmpty text then
+                {
+                    model with
+                        Error = Some "Enter a move in SAN, such as Nf3."
+                },
+                Cmd.none
+            else
+                match San.parse game.State text with
+                | Ok move -> submitMove services model game move
+                | Error error ->
+                    {
+                        model with
+                            Error = Some (Model.sanErrorText text error)
+                    },
+                    Cmd.none
+        | Landing -> model, Cmd.none
+    | FlipPerspective ->
+        {
+            model with
+                Flipped = not model.Flipped
         },
         Cmd.none
 
@@ -75,28 +209,75 @@ let private pieceView piece =
         glyph piece.Type
     }
 
-let private boardView (board: Board) =
+let private boardView (model: Model) (game: GameSession option) dispatch =
+    let board =
+        match game with
+        | Some game -> game.State.Board
+        | None -> (Game.newGame ()).Board
+
+    let selectedFrom = model.Selected |> Option.map _.From
+
+    let targets =
+        model.Selected |> Option.map Model.selectionTargets |> Option.defaultValue []
+
+    let lastMoveSquares =
+        match game |> Option.bind Model.lastMove with
+        | Some (from, target) -> [ from; target ]
+        | None -> []
+
+    let checkedSquare = game |> Option.bind Model.checkedKing
+
+    let playable =
+        match game with
+        | Some game -> Model.isPlayerTurn model.PlayerId game && model.PendingPromotion.IsNone
+        | None -> false
+
+    let squares =
+        if model.Flipped then
+            [
+                for rank in 0..7 do
+                    for file in 7..-1..0 -> file, rank
+            ]
+        else
+            [
+                for rank in 7..-1..0 do
+                    for file in 0..7 -> file, rank
+            ]
+
     div {
         Css.classes [ Css.Board ]
         "data-testid" => "board"
         "role" => "img"
         "aria-label" => "Chess board"
+        "aria-disabled" => if playable then "false" else "true"
 
-        for rank in 7..-1..0 do
-            for file in 0..7 do
-                div {
-                    Css.classes [
-                        Css.Square
-                        if (file + rank) % 2 = 0 then
-                            Css.DarkSquare
-                        else
-                            Css.LightSquare
-                    ]
+        for (file, rank) in squares do
+            let position = file, rank
 
-                    match Map.tryFind (file, rank) board with
-                    | Some piece -> pieceView piece
-                    | None -> empty ()
-                }
+            div {
+                Css.classes [
+                    Css.Square
+                    if (file + rank) % 2 = 0 then
+                        Css.DarkSquare
+                    else
+                        Css.LightSquare
+                    if lastMoveSquares |> List.contains position then
+                        Css.LastMove
+                    if targets |> List.contains position then
+                        Css.LegalTarget
+                    if selectedFrom = Some position then
+                        Css.SelectedSquare
+                    if checkedSquare = Some position then
+                        Css.InCheck
+                ]
+
+                "data-square" => FenParser.positionToAlgebraic position
+                on.click (fun _ -> dispatch (SquareClicked position))
+
+                match Map.tryFind position board with
+                | Some piece -> pieceView piece
+                | None -> empty ()
+            }
     }
 
 let private errorView (model: Model) =
@@ -110,8 +291,6 @@ let private errorView (model: Model) =
     | None -> empty ()
 
 let private landingView (model: Model) dispatch =
-    let board = (Game.newGame ()).Board
-
     main {
         Css.classes [ Css.Landing ]
 
@@ -167,10 +346,51 @@ let private landingView (model: Model) dispatch =
 
             section {
                 Css.classes [ Css.Panel ]
-                boardView board
+                boardView model None dispatch
             }
         }
     }
+
+let private promotionView (model: Model) dispatch =
+    match model.PendingPromotion with
+    | None -> empty ()
+    | Some _ ->
+        div {
+            Css.classes [ Css.PromotionPicker ]
+            "data-testid" => "promotion-picker"
+
+            p {
+                Css.classes [ Css.PanelHeading ]
+                "Promote to"
+            }
+
+            div {
+                Css.classes [ Css.Actions ]
+
+                for (pieceType, label, testId) in
+                    [
+                        Queen, "Queen", "promote-queen"
+                        Rook, "Rook", "promote-rook"
+                        Bishop, "Bishop", "promote-bishop"
+                        Knight, "Knight", "promote-knight"
+                    ] do
+                    button {
+                        Css.classes [ Css.Button ]
+                        "data-testid" => testId
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch (PromotionChosen pieceType))
+                        label
+                    }
+
+                button {
+                    Css.classes [ Css.Button ]
+                    "data-testid" => "promotion-cancel"
+                    attr.``type`` "button"
+                    on.click (fun _ -> dispatch PromotionCancelled)
+                    "Cancel"
+                }
+            }
+        }
 
 let private playingView (model: Model) (game: GameSession) dispatch =
     main {
@@ -190,7 +410,20 @@ let private playingView (model: Model) (game: GameSession) dispatch =
                     game.Id
                 }
 
-                boardView game.State.Board
+                boardView model (Some game) dispatch
+                promotionView model dispatch
+
+                div {
+                    Css.classes [ Css.Actions ]
+
+                    button {
+                        Css.classes [ Css.Button ]
+                        "data-testid" => "flip-board"
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch FlipPerspective)
+                        "Flip Perspective"
+                    }
+                }
             }
 
             section {
@@ -205,6 +438,30 @@ let private playingView (model: Model) (game: GameSession) dispatch =
                     Css.classes [ Css.StatusBanner ]
                     "data-testid" => "status"
                     Model.statusText game.State.Status
+                }
+
+                h2 {
+                    Css.classes [ Css.PanelHeading ]
+                    "Your move"
+                }
+
+                div {
+                    Css.classes [ Css.Actions ]
+
+                    input {
+                        Css.classes [ Css.Input ]
+                        "data-testid" => "san-input"
+                        attr.placeholder "Nf3"
+                        bind.input.string model.Command (CommandEdited >> dispatch)
+                    }
+
+                    button {
+                        Css.classes [ Css.Button ]
+                        "data-testid" => "play-san"
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch SubmitCommand)
+                        "Play"
+                    }
                 }
 
                 h2 {
@@ -311,16 +568,42 @@ type App() =
                 fresh
 
         let origin = js.Invoke<string> ("eval", "window.location.origin")
+
+        let initialGame =
+            let path = js.Invoke<string> ("eval", "window.location.pathname")
+
+            let prefix = "/games/"
+
+            if path.StartsWith (prefix, StringComparison.Ordinal) then
+                let gameId = path.Substring(prefix.Length).Trim ('/')
+
+                if String.IsNullOrWhiteSpace gameId then
+                    None
+                else
+                    Some (Uri.UnescapeDataString gameId)
+            else
+                None
+
         let live = Live origin
 
         let services: Services = {
             SavePlayerId = save
             PlayComputer = live.PlayComputer
             LeaveGame = live.LeaveGame
+            SubmitMove = live.SubmitMove
             Start = live.Start
         }
 
         Program.mkProgram
-            (fun _ -> init playerId, Cmd.ofEffect (fun dispatch -> services.Start dispatch))
+            (fun _ ->
+                init playerId,
+                Cmd.ofEffect (fun dispatch ->
+                    services.Start dispatch
+
+                    match initialGame with
+                    | Some gameId -> live.OpenGame gameId
+                    | None -> ()
+                )
+            )
             (update services)
             view

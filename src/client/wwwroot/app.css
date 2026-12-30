@@ -246,6 +246,22 @@ body {
   background: var(--color-square-dark);
 }
 
+.last-move {
+  background: var(--color-highlight-last);
+}
+
+.legal-target {
+  background: var(--color-highlight-target);
+}
+
+.selected-square {
+  background: var(--color-highlight-select);
+}
+
+.in-check {
+  background: var(--color-highlight-check);
+}
+
 .piece {
   font-family: var(--font-pieces);
   font-size: var(--text-piece);
@@ -259,4 +275,14 @@ body {
 
 .black-piece {
   color: var(--color-piece-black);
+}
+
+.promotion-picker {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border: 1px solid var(--color-orange);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
 }

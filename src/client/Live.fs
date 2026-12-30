@@ -52,6 +52,16 @@ type Live(origin: string) =
             | None -> ()
         }
 
+    let ready = TaskCompletionSource<HubConnection> ()
+
+    let enter (snapshot: GameSnapshot) =
+        task {
+            currentGame <- Some snapshot.GameId
+            let! hub = ready.Task
+            do! hub.InvokeAsync (HubMethods.JoinGame, box snapshot.GameId)
+            dispatch (GameStarted (Ok (Model.fromSnapshot snapshot)))
+        }
+
     let startPing (hub: HubConnection) =
         stopPing ()
         let source = new CancellationTokenSource ()
@@ -75,6 +85,14 @@ type Live(origin: string) =
             | :? ObjectDisposedException -> ()
         }
         |> ignore
+
+    let failureText (error: exn) =
+        let inner = error.GetBaseException ()
+
+        if inner.Message = error.Message then
+            error.Message
+        else
+            $"{error.Message} ({inner.Message})"
 
     let build () =
         HubConnectionBuilder()
@@ -130,6 +148,7 @@ type Live(origin: string) =
                         dispatch (ConnectionChanged Connected)
                         do! join hub
                         startPing hub
+                        ready.TrySetResult hub |> ignore
                         connected <- true
                     with _ ->
                         dispatch (ConnectionChanged Disconnected)
@@ -157,38 +176,49 @@ type Live(origin: string) =
                 else
                     match JsonSerializer.Deserialize<GameSnapshot> (text, Json.options) |> Option.ofObj with
                     | None -> dispatch (Failed "The server sent a game that eclair cannot read.")
-                    | Some snapshot ->
-                        currentGame <- Some snapshot.GameId
-
-                        let waitForHub () =
-                            task {
-                                let mutable hub = None
-
-                                while hub.IsNone do
-                                    match connection with
-                                    | Some candidate when candidate.State = HubConnectionState.Connected ->
-                                        hub <- Some candidate
-                                    | _ -> do! Task.Delay 50
-
-                                match hub with
-                                | Some candidate -> return candidate
-                                | None ->
-                                    return raise (InvalidOperationException "the hub connection did not become ready")
-                            }
-
-                        let! hub = waitForHub ()
-                        do! hub.InvokeAsync (HubMethods.JoinGame, box snapshot.GameId)
-                        dispatch (GameStarted (Ok (Model.fromSnapshot snapshot)))
+                    | Some snapshot -> do! enter snapshot
             with error ->
-                let inner = error.GetBaseException ()
+                dispatch (Failed $"Could not start a game against the computer: {failureText error}")
+        }
+        |> ignore
 
-                let detail =
-                    if inner.Message = error.Message then
-                        error.Message
-                    else
-                        $"{error.Message} ({inner.Message})"
+    member _.OpenGame(gameId: string) =
+        task {
+            try
+                let! response = http.GetAsync (origin + "/api/games/" + Uri.EscapeDataString gameId)
+                use response = response
+                let! text = response.Content.ReadAsStringAsync ()
 
-                dispatch (Failed $"Could not start a game against the computer: {detail}")
+                if not response.IsSuccessStatusCode then
+                    dispatch (
+                        Failed $"The server answered {int response.StatusCode} while loading game {gameId}: {text}"
+                    )
+                else
+                    match JsonSerializer.Deserialize<GameSnapshot> (text, Json.options) |> Option.ofObj with
+                    | None -> dispatch (Failed "The server sent a game that eclair cannot read.")
+                    | Some snapshot -> do! enter snapshot
+            with error ->
+                dispatch (Failed $"Could not open game {gameId}: {failureText error}")
+        }
+        |> ignore
+
+    member _.SubmitMove (gameId: string) (playerId: string) (move: CoordinateMove) =
+        task {
+            try
+                use request =
+                    new HttpRequestMessage (HttpMethod.Post, origin + "/api/games/" + gameId + "/move")
+
+                request.Headers.Add ("X-User-Id", playerId)
+                let body = JsonSerializer.Serialize (move, Json.options)
+                request.Content <- new StringContent (body, Encoding.UTF8, "application/json")
+                let! response = http.SendAsync request
+                use response = response
+                let! text = response.Content.ReadAsStringAsync ()
+
+                if not response.IsSuccessStatusCode then
+                    dispatch (Failed $"The move was refused ({int response.StatusCode}): {text}")
+            with error ->
+                dispatch (Failed $"Could not send the move: {failureText error}")
         }
         |> ignore
 

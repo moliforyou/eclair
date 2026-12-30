@@ -36,6 +36,11 @@ type Css =
     | StatusBanner
     | Ledger
     | Meta
+    | SelectedSquare
+    | LegalTarget
+    | LastMove
+    | InCheck
+    | PromotionPicker
 
 module Css =
     let name css =
@@ -70,6 +75,11 @@ module Css =
         | Css.StatusBanner -> "status-banner"
         | Css.Ledger -> "ledger"
         | Css.Meta -> "meta"
+        | Css.SelectedSquare -> "selected-square"
+        | Css.LegalTarget -> "legal-target"
+        | Css.LastMove -> "last-move"
+        | Css.InCheck -> "in-check"
+        | Css.PromotionPicker -> "promotion-picker"
 
     let classes (list: Css list) =
         attr.``class`` (list |> List.map name |> String.concat " ")

@@ -24,12 +24,20 @@ type Connection =
     | Connected
     | Reconnecting
 
+type Selection = { From: Position; Moves: Move list }
+
+type PendingPromotion = { From: Position; To: Position }
+
 type Model = {
     PlayerId: string
     Screen: Screen
     Connection: Connection
     LatencyMs: int option
     Error: string option
+    Selected: Selection option
+    PendingPromotion: PendingPromotion option
+    Command: string
+    Flipped: bool
 }
 
 type Msg =
@@ -41,6 +49,12 @@ type Msg =
     | ConnectionChanged of Connection
     | LatencyMeasured of int
     | Failed of string
+    | SquareClicked of Position
+    | PromotionChosen of PieceType
+    | PromotionCancelled
+    | CommandEdited of string
+    | SubmitCommand
+    | FlipPerspective
 
 module Model =
 
@@ -50,6 +64,10 @@ module Model =
         Connection = Disconnected
         LatencyMs = None
         Error = None
+        Selected = None
+        PendingPromotion = None
+        Command = ""
+        Flipped = false
     }
 
     let sideName color =
@@ -71,6 +89,56 @@ module Model =
         | Connecting -> "connecting"
         | Connected -> "connected"
         | Reconnecting -> "reconnecting"
+
+    let isGameOver status =
+        match status with
+        | Checkmate _
+        | Stalemate
+        | Draw _ -> true
+        | InProgress
+        | Check _ -> false
+
+    let playerColor (playerId: string) (game: GameSession) : Color option =
+        if game.WhitePlayerId = playerId then Some White
+        elif game.BlackPlayerId = playerId then Some Black
+        else None
+
+    let isPlayerTurn (playerId: string) (game: GameSession) =
+        not (isGameOver game.State.Status)
+        && (
+            match playerColor playerId game with
+            | Some color -> color = game.State.ActiveColor
+            | None -> false
+        )
+
+    let selectionTargets (selection: Selection) : Position list =
+        selection.Moves
+        |> List.map (fun move -> snd (Game.moveFromTo move))
+        |> List.distinct
+
+    let lastMove (game: GameSession) : (Position * Position) option =
+        match game.State.History with
+        | move :: _ -> Some (Game.moveFromTo move)
+        | [] -> None
+
+    let checkedKing (game: GameSession) : Position option =
+        match game.State.Status with
+        | Check color -> Game.findKing game.State.Board color
+        | _ -> None
+
+    let isPromotionMove (move: Move) =
+        match move with
+        | Promotion _
+        | PromotionCapture _ -> true
+        | _ -> false
+
+    let sanErrorText (input: string) (error: SanError) =
+        let text = input.Trim ()
+
+        match error with
+        | Malformed -> $"\"{text}\" is not a SAN move. Try Nf3, exd5, O-O or e8=Q."
+        | NoMatchingMove -> $"\"{text}\" is not a legal move."
+        | Ambiguous _ -> $"\"{text}\" matches more than one move. Use a longer SAN form."
 
     let private replayMove (state, ledger) (move: CoordinateMove) =
         match CoordinateMove.toRequest move with

@@ -224,6 +224,49 @@ let private postMove (gameId: string) (playerId: string) (move: Game.MoveArg) =
     with error ->
         Error $"the move API failed: {firstLine error.Message}"
 
+let private clickProbe =
+    """
+async () => {
+  const board = document.querySelector('[data-testid=board]');
+  const square = (name) => board.querySelector(`[data-square="${name}"]`);
+  const g1 = square('g1');
+  const f3 = square('f3');
+  if (!g1 || !f3) throw new Error('the board is missing g1 or f3');
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  let clickTime = 0;
+  const listener = (event) => { clickTime = event.timeStamp; };
+  board.addEventListener('click', listener, true);
+  const waitClass = (want) => new Promise((resolve, reject) => {
+    if (f3.classList.contains('legal-target') === want) { resolve(); return; }
+    const started = performance.now();
+    const observer = new MutationObserver(() => {
+      if (f3.classList.contains('legal-target') === want) { observer.disconnect(); resolve(); }
+    });
+    observer.observe(f3, { attributes: true, attributeFilter: ['class'] });
+    const check = () => {
+      if (f3.classList.contains('legal-target') === want) { observer.disconnect(); resolve(); }
+      else if (performance.now() - started > 2000) { observer.disconnect(); reject(new Error('highlight timeout')); }
+      else requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+  const samples = [];
+  for (let i = 0; i < 20; i++) {
+    const highlighted = waitClass(true);
+    g1.click();
+    await highlighted;
+    const frame = await nextFrame();
+    samples.push(frame - clickTime);
+    const cleared = waitClass(false);
+    g1.click();
+    await cleared;
+  }
+  board.removeEventListener('click', listener, true);
+  samples.sort((a, b) => a - b);
+  return (samples[9] + samples[10]) / 2;
+}
+"""
+
 let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
     let clock = Stopwatch.StartNew ()
 
@@ -342,6 +385,12 @@ let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: st
                                         with _ ->
                                             -1
 
+                                    let clickMedian =
+                                        try
+                                            page.EvaluateAsync<float>(clickProbe).GetAwaiter().GetResult ()
+                                        with _ ->
+                                            -1.0
+
                                     let problem =
                                         if first <> "e4" then
                                             Some $"the first ledger move is \"{first}\", expected e4"
@@ -358,6 +407,11 @@ let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: st
                                         elif rebuild > 10000 then
                                             Some
                                                 $"the 200-ply ledger rebuild took {rebuild} ms, above the 10000 ms limit for interpreted WASM"
+                                        elif clickMedian < 0.0 then
+                                            Some "the click-to-highlight probe did not run in the browser"
+                                        elif clickMedian > 33.0 then
+                                            Some
+                                                $"click to highlight took {clickMedian:F1} ms median, above the 33 ms limit"
                                         else
                                             match pageErrors errors with
                                             | Ok () -> None
@@ -369,9 +423,517 @@ let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: st
                                         1
                                     | None ->
                                         out.WriteLine
-                                            $"verify drive {journeyName}: passed (game {gameId}, ledger e4 {second}, computer replied in {replyClock.ElapsedMilliseconds} ms, latency {latency}, 200-ply ledger rebuild {rebuild} ms) in {clock.Elapsed.TotalSeconds:F1} s."
+                                            $"verify drive {journeyName}: passed (game {gameId}, ledger e4 {second}, computer replied in {replyClock.ElapsedMilliseconds} ms, latency {latency}, 200-ply ledger rebuild {rebuild} ms, click to highlight {clickMedian:F1} ms) in {clock.Elapsed.TotalSeconds:F1} s."
 
                                         0
+        )
+
+let private createGame (gameId: string) (white: string) (black: string) : Result<unit, string> =
+    try
+        use http = new HttpClient (Timeout = TimeSpan.FromSeconds 10.0)
+
+        use request =
+            new HttpRequestMessage (HttpMethod.Post, baseUrl + "/api/games/" + gameId + "/create")
+
+        request.Content <- new StringContent (Game.createBody white black, Encoding.UTF8, "application/json")
+        use response = http.Send request
+        let body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult ()
+
+        if int response.StatusCode = 200 || int response.StatusCode = 201 then
+            Ok ()
+        else
+            Error $"the create game API answered {int response.StatusCode}: {body}"
+    with error ->
+        Error $"the create game API failed: {firstLine error.Message}"
+
+let private openGame (page: IPage) (errors: ResizeArray<string>) (gameId: string) : Result<unit, string> =
+    try
+        page.AddInitScriptAsync(seed).GetAwaiter().GetResult () |> ignore
+
+        open_ page ("/games/" + gameId)
+        |> Result.bind (fun () -> waitFor page "[data-testid=game-id]")
+        |> Result.bind (fun () -> waitFor page "[data-testid=board]")
+        |> Result.bind (fun () -> waitFor page "[data-testid=ledger]")
+        |> Result.bind (fun () -> pageErrors errors)
+    with error ->
+        Error $"opening game {gameId} failed: {firstLine error.Message}"
+
+let private countMoveRequests (page: IPage) =
+    let count = ref 0
+
+    page.Request.Add (fun request ->
+        if request.Method = "POST" && request.Url.EndsWith "/move" then
+            count.Value <- count.Value + 1
+    )
+
+    count
+
+let private ledgerCount (page: IPage) =
+    page.Locator("[data-testid=ledger] li").CountAsync().GetAwaiter().GetResult ()
+
+let private waitLedger (page: IPage) (expected: int) : bool =
+    let clock = Stopwatch.StartNew ()
+    let mutable count = ledgerCount page
+
+    while count < expected && clock.Elapsed < TimeSpan.FromSeconds 10.0 do
+        Thread.Sleep 100
+        count <- ledgerCount page
+
+    count >= expected
+
+let private clickSquare (page: IPage) (square: string) =
+    page.Locator($"[data-square={square}]").ClickAsync().GetAwaiter().GetResult ()
+    |> ignore
+
+let private clickTestId (page: IPage) (testId: string) =
+    page.Locator($"[data-testid={testId}]").ClickAsync().GetAwaiter().GetResult ()
+    |> ignore
+
+let private waitClass (page: IPage) (square: string) (className: string) : bool =
+    try
+        page.Locator($"[data-square={square}].{className}").WaitForAsync().GetAwaiter().GetResult ()
+
+        true
+    with _ ->
+        false
+
+let private clickMove (page: IPage) (fromSquare: string) (toSquare: string) (expected: int) : Result<unit, string> =
+    try
+        clickSquare page fromSquare
+
+        if not (waitClass page fromSquare "selected-square") then
+            Error $"clicking {fromSquare} did not select the piece"
+        elif not (waitClass page toSquare "legal-target") then
+            Error $"selecting {fromSquare} did not highlight {toSquare} as a legal target"
+        else
+            clickSquare page toSquare
+
+            if waitLedger page expected then
+                Ok ()
+            else
+                Error
+                    $"moving {fromSquare} to {toSquare} did not reach {expected} ledger moves (found {ledgerCount page})"
+    with error ->
+        Error $"the browser move {fromSquare}-{toSquare} failed: {firstLine error.Message}"
+
+let private opponentMove
+    (gameId: string)
+    (opponentId: string)
+    (coordinate: string)
+    (expected: int)
+    (page: IPage)
+    : Result<unit, string>
+    =
+    match Game.parseMove coordinate with
+    | None -> Error $"the coordinate {coordinate} did not parse as a move"
+    | Some move ->
+        match postMove gameId opponentId move with
+        | Error problem -> Error problem
+        | Ok () ->
+            if waitLedger page expected then
+                Ok ()
+            else
+                Error $"the opponent move {coordinate} did not reach {expected} ledger moves (found {ledgerCount page})"
+
+let private lastLedgerMove (page: IPage) =
+    let count = ledgerCount page
+
+    if count = 0 then
+        ""
+    else
+        page.Locator("[data-testid=ledger] li").Nth(count - 1).InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+let private expectLastMove (page: IPage) (expected: string) : Result<unit, string> =
+    let actual = lastLedgerMove page
+
+    if actual = expected then
+        Ok ()
+    else
+        Error $"the last ledger move is \"{actual}\", expected \"{expected}\""
+
+let private pieceAt (page: IPage) (square: string) : (string * string) option =
+    let locator = page.Locator ($"[data-square={square}] .piece")
+
+    if locator.CountAsync().GetAwaiter().GetResult () = 0 then
+        None
+    else
+        let glyph = locator.InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+        let classes =
+            locator.GetAttributeAsync("class").GetAwaiter().GetResult ()
+            |> Option.ofObj
+            |> Option.defaultValue ""
+
+        Some (glyph, classes)
+
+let private checkPiece
+    (page: IPage)
+    (square: string)
+    (glyphText: string)
+    (colorClass: string)
+    (label: string)
+    : Result<unit, string>
+    =
+    match pieceAt page square with
+    | Some (glyph, classes) when glyph = glyphText && classes.Contains colorClass -> Ok ()
+    | Some (glyph, classes) -> Error $"{label}: {square} shows {glyph} with class \"{classes}\""
+    | None -> Error $"{label}: {square} is empty"
+
+let private checkEmpty (page: IPage) (square: string) (label: string) : Result<unit, string> =
+    match pieceAt page square with
+    | None -> Ok ()
+    | Some (glyph, _) -> Error $"{label}: {square} still shows {glyph}"
+
+let private squareClasses (page: IPage) (square: string) =
+    page.Locator($"[data-square={square}]").GetAttributeAsync("class").GetAwaiter().GetResult ()
+    |> Option.ofObj
+    |> Option.defaultValue ""
+
+let private expectHighlight (page: IPage) (square: string) (className: string) (label: string) : Result<unit, string> =
+    let classes = squareClasses page square
+
+    if
+        classes.Split (' ', StringSplitOptions.RemoveEmptyEntries)
+        |> Array.contains className
+    then
+        Ok ()
+    else
+        Error $"{label}: {square} has no {className} highlight"
+
+let private waitGone (page: IPage) (selector: string) : bool =
+    let clock = Stopwatch.StartNew ()
+    let locator = page.Locator selector
+    let mutable present = locator.IsVisibleAsync().GetAwaiter().GetResult ()
+
+    while present && clock.Elapsed < TimeSpan.FromSeconds 5.0 do
+        Thread.Sleep 50
+        present <- locator.IsVisibleAsync().GetAwaiter().GetResult ()
+
+    not present
+
+let private openPromotion (page: IPage) (fromSquare: string) (toSquare: string) : Result<unit, string> =
+    try
+        clickSquare page fromSquare
+
+        if not (waitClass page fromSquare "selected-square") then
+            Error $"clicking {fromSquare} did not select the pawn"
+        elif not (waitClass page toSquare "legal-target") then
+            Error $"selecting {fromSquare} did not highlight {toSquare}"
+        else
+            clickSquare page toSquare
+
+            match waitFor page "[data-testid=promotion-picker]" with
+            | Ok () -> Ok ()
+            | Error problem -> Error $"the promotion picker did not open: {problem}"
+    with error ->
+        Error $"clicking {fromSquare} then {toSquare} failed: {firstLine error.Message}"
+
+let private firstSquare (page: IPage) =
+    page.Locator("[data-testid=board] > div").First.GetAttributeAsync("data-square").GetAwaiter().GetResult ()
+    |> Option.ofObj
+    |> Option.defaultValue ""
+
+let private waitFirstSquare (page: IPage) (expected: string) : bool =
+    let clock = Stopwatch.StartNew ()
+    let mutable current = firstSquare page
+
+    while current <> expected && clock.Elapsed < TimeSpan.FromSeconds 5.0 do
+        Thread.Sleep 50
+        current <- firstSquare page
+
+    current = expected
+
+let private runJourney
+    (out: TextWriter)
+    (err: TextWriter)
+    (journeyName: string)
+    (run: IPage -> ResizeArray<string> -> Result<string, string>)
+    : int
+    =
+    let clock = Stopwatch.StartNew ()
+
+    withPage
+        err
+        (fun page errors ->
+            match run page errors with
+            | Ok detail ->
+                out.WriteLine $"verify drive {journeyName}: passed ({detail}) in {clock.Elapsed.TotalSeconds:F1} s."
+
+                0
+            | Error problem ->
+                err.WriteLine $"verify drive {journeyName}: {problem}."
+                1
+        )
+
+let private driveCastling (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    runJourney
+        out
+        err
+        journeyName
+        (fun page errors ->
+            let white = "player_demo"
+            let black = "opponent"
+            let moveRequests = countMoveRequests page
+            let kingside = "game_verify_castle_kingside"
+            let queenside = "game_verify_castle_queenside"
+
+            createGame kingside white black
+            |> Result.bind (fun () -> openGame page errors kingside)
+            |> Result.bind (fun () -> clickMove page "e2" "e4" 1)
+            |> Result.bind (fun () -> opponentMove kingside black "a7a6" 2 page)
+            |> Result.bind (fun () -> clickMove page "g1" "f3" 3)
+            |> Result.bind (fun () -> opponentMove kingside black "a6a5" 4 page)
+            |> Result.bind (fun () -> clickMove page "f1" "c4" 5)
+            |> Result.bind (fun () -> opponentMove kingside black "b7b6" 6 page)
+            |> Result.bind (fun () -> clickMove page "e1" "g1" 7)
+            |> Result.bind (fun () -> expectLastMove page "O-O")
+            |> Result.bind (fun () -> checkPiece page "g1" "♚" "white-piece" "kingside castle")
+            |> Result.bind (fun () -> checkPiece page "f1" "♜" "white-piece" "kingside castle")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 4 then
+                    Ok ()
+                else
+                    Error $"expected 4 browser move requests after kingside castling, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () -> createGame queenside white black)
+            |> Result.bind (fun () -> openGame page errors queenside)
+            |> Result.bind (fun () -> clickMove page "d2" "d4" 1)
+            |> Result.bind (fun () -> opponentMove queenside black "a7a6" 2 page)
+            |> Result.bind (fun () -> clickMove page "b1" "c3" 3)
+            |> Result.bind (fun () -> opponentMove queenside black "a6a5" 4 page)
+            |> Result.bind (fun () -> clickMove page "c1" "f4" 5)
+            |> Result.bind (fun () -> opponentMove queenside black "b7b6" 6 page)
+            |> Result.bind (fun () -> clickMove page "d1" "d3" 7)
+            |> Result.bind (fun () -> opponentMove queenside black "b6b5" 8 page)
+            |> Result.bind (fun () -> clickMove page "e1" "c1" 9)
+            |> Result.bind (fun () -> expectLastMove page "O-O-O")
+            |> Result.bind (fun () -> checkPiece page "c1" "♚" "white-piece" "queenside castle")
+            |> Result.bind (fun () -> checkPiece page "d1" "♜" "white-piece" "queenside castle")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 9 then
+                    Ok ()
+                else
+                    Error $"expected 9 browser move requests after both castles, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () -> pageErrors errors)
+            |> Result.map (fun () ->
+                $"kingside O-O and queenside O-O-O, king and rook moved on the board, {moveRequests.Value} browser move requests"
+            )
+        )
+
+let private driveEnPassant (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    runJourney
+        out
+        err
+        journeyName
+        (fun page errors ->
+            let white = "player_demo"
+            let black = "opponent"
+            let gameId = "game_verify_en_passant"
+            let moveRequests = countMoveRequests page
+
+            createGame gameId white black
+            |> Result.bind (fun () -> openGame page errors gameId)
+            |> Result.bind (fun () ->
+                try
+                    clickSquare page "e2"
+                    waitClass page "e2" "selected-square" |> ignore
+                    clickSquare page "e5"
+                    Thread.Sleep 200
+
+                    if moveRequests.Value = 0 && ledgerCount page = 0 then
+                        Ok ()
+                    else
+                        Error
+                            $"the illegal click sent {moveRequests.Value} move requests and left {ledgerCount page} ledger moves"
+                with error ->
+                    Error $"the illegal click failed: {firstLine error.Message}"
+            )
+            |> Result.bind (fun () -> clickMove page "e2" "e4" 1)
+            |> Result.bind (fun () -> opponentMove gameId black "a7a6" 2 page)
+            |> Result.bind (fun () -> clickMove page "e4" "e5" 3)
+            |> Result.bind (fun () -> opponentMove gameId black "d7d5" 4 page)
+            |> Result.bind (fun () -> clickMove page "e5" "d6" 5)
+            |> Result.bind (fun () -> expectLastMove page "exd6")
+            |> Result.bind (fun () -> checkEmpty page "d5" "en passant")
+            |> Result.bind (fun () -> checkPiece page "d6" "♟" "white-piece" "en passant")
+            |> Result.bind (fun () -> expectHighlight page "e5" "last-move" "en passant")
+            |> Result.bind (fun () -> expectHighlight page "d6" "last-move" "en passant")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 3 then
+                    Ok ()
+                else
+                    Error $"expected 3 browser move requests, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () -> pageErrors errors)
+            |> Result.map (fun () ->
+                $"exd6 en passant, captured pawn removed, last move highlighted, illegal click sent 0 requests, {moveRequests.Value} browser move requests"
+            )
+        )
+
+let private drivePromotion (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    runJourney
+        out
+        err
+        journeyName
+        (fun page errors ->
+            let white = "player_demo"
+            let black = "opponent"
+            let gameId = "game_verify_promotion"
+            let moveRequests = countMoveRequests page
+
+            createGame gameId white black
+            |> Result.bind (fun () -> openGame page errors gameId)
+            |> Result.bind (fun () -> clickMove page "a2" "a4" 1)
+            |> Result.bind (fun () -> opponentMove gameId black "h7h6" 2 page)
+            |> Result.bind (fun () -> clickMove page "a4" "a5" 3)
+            |> Result.bind (fun () -> opponentMove gameId black "h6h5" 4 page)
+            |> Result.bind (fun () -> clickMove page "a5" "a6" 5)
+            |> Result.bind (fun () -> opponentMove gameId black "g7g6" 6 page)
+            |> Result.bind (fun () -> clickMove page "a6" "b7" 7)
+            |> Result.bind (fun () -> opponentMove gameId black "g6g5" 8 page)
+            |> Result.bind (fun () -> openPromotion page "b7" "a8")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 4 then
+                    Ok ()
+                else
+                    Error $"expected 4 browser move requests before promotion, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () ->
+                try
+                    clickTestId page "promotion-cancel"
+
+                    if
+                        waitGone page "[data-testid=promotion-picker]"
+                        && ledgerCount page = 8
+                        && moveRequests.Value = 4
+                    then
+                        Ok ()
+                    else
+                        Error $"cancel left {ledgerCount page} ledger moves and {moveRequests.Value} move requests"
+                with error ->
+                    Error $"clicking cancel failed: {firstLine error.Message}"
+            )
+            |> Result.bind (fun () -> openPromotion page "b7" "a8")
+            |> Result.bind (fun () ->
+                try
+                    clickTestId page "promote-knight"
+
+                    if waitLedger page 9 then
+                        Ok ()
+                    else
+                        Error $"promotion did not reach 9 ledger moves (found {ledgerCount page})"
+                with error ->
+                    Error $"choosing knight failed: {firstLine error.Message}"
+            )
+            |> Result.bind (fun () -> expectLastMove page "bxa8=N")
+            |> Result.bind (fun () -> checkPiece page "a8" "♞" "white-piece" "promotion")
+            |> Result.bind (fun () -> checkEmpty page "b7" "promotion")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 5 then
+                    Ok ()
+                else
+                    Error $"expected 5 browser move requests after promotion, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () -> pageErrors errors)
+            |> Result.map (fun () ->
+                $"bxa8=N promotion to knight, cancel sent no request, {moveRequests.Value} browser move requests"
+            )
+        )
+
+let private driveCheck (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    runJourney
+        out
+        err
+        journeyName
+        (fun page errors ->
+            let white = "player_demo"
+            let black = "opponent"
+            let gameId = "game_verify_check"
+            let moveRequests = countMoveRequests page
+
+            createGame gameId white black
+            |> Result.bind (fun () -> openGame page errors gameId)
+            |> Result.bind (fun () -> clickMove page "e2" "e4" 1)
+            |> Result.bind (fun () -> opponentMove gameId black "f7f5" 2 page)
+            |> Result.bind (fun () ->
+                try
+                    page.Locator("[data-testid=san-input]").FillAsync("Nf9").GetAwaiter().GetResult ()
+                    |> ignore
+
+                    clickTestId page "play-san"
+
+                    match waitFor page "[data-testid=error]" with
+                    | Error problem -> Error $"invalid SAN did not show an error: {problem}"
+                    | Ok () ->
+                        let shown =
+                            page.Locator("[data-testid=error]").InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+                        if shown.Contains "Nf9" && moveRequests.Value = 1 && ledgerCount page = 2 then
+                            Ok ()
+                        else
+                            Error
+                                $"invalid SAN showed \"{shown}\", sent {moveRequests.Value} requests, and left {ledgerCount page} ledger moves"
+                with error ->
+                    Error $"entering invalid SAN failed: {firstLine error.Message}"
+            )
+            |> Result.bind (fun () ->
+                try
+                    page.Locator("[data-testid=san-input]").FillAsync("Qh5").GetAwaiter().GetResult ()
+                    |> ignore
+
+                    clickTestId page "play-san"
+
+                    if waitLedger page 3 then
+                        Ok ()
+                    else
+                        Error $"valid SAN Qh5 did not reach 3 ledger moves (found {ledgerCount page})"
+                with error ->
+                    Error $"entering valid SAN failed: {firstLine error.Message}"
+            )
+            |> Result.bind (fun () -> expectLastMove page "Qh5+")
+            |> Result.bind (fun () ->
+                let status =
+                    page.Locator("[data-testid=status]").InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+                if status = "Black is in check" then
+                    Ok ()
+                else
+                    Error $"the status banner shows \"{status}\", expected Black is in check"
+            )
+            |> Result.bind (fun () -> expectHighlight page "e8" "in-check" "check")
+            |> Result.bind (fun () ->
+                if moveRequests.Value = 2 then
+                    Ok ()
+                else
+                    Error $"expected 2 browser move requests after Qh5+, got {moveRequests.Value}"
+            )
+            |> Result.bind (fun () ->
+                if firstSquare page = "a8" then
+                    Ok ()
+                else
+                    Error $"the unflipped board starts at {firstSquare page}, expected a8"
+            )
+            |> Result.bind (fun () ->
+                clickTestId page "flip-board"
+
+                if waitFirstSquare page "h1" then
+                    Ok ()
+                else
+                    Error $"the flipped board starts at {firstSquare page}, expected h1"
+            )
+            |> Result.bind (fun () ->
+                clickTestId page "flip-board"
+
+                if waitFirstSquare page "a8" then
+                    Ok ()
+                else
+                    Error $"the restored board starts at {firstSquare page}, expected a8"
+            )
+            |> Result.bind (fun () -> pageErrors errors)
+            |> Result.map (fun () ->
+                $"Nf9 rejected and Qh5 accepted through SAN, Qh5+ check, status banner and king highlight, flip perspective works, {moveRequests.Value} browser move requests"
+            )
         )
 
 let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
@@ -383,6 +945,10 @@ let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
     | Some journey ->
         match journey.Name with
         | "vs-computer" -> driveVsComputer out err journeyName
+        | "castling" -> driveCastling out err journeyName
+        | "en-passant" -> driveEnPassant out err journeyName
+        | "promotion" -> drivePromotion out err journeyName
+        | "check" -> driveCheck out err journeyName
         | _ -> driveLanding out err journeyName journey.Path
 
 let screenshot (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) : int =
