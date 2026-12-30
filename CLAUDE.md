@@ -39,4 +39,4 @@ This repo uses a single-context layout. See `docs/agents/domain.md`.
 
 ### Verification
 
-Use the project-local `verify-eclair` skill in `.claude/skills/verify-eclair/SKILL.md` to verify gameplay and UI changes through `./eclair`. Its feature map is `.claude/skills/verify-eclair/features/`.
+Use the project-local `verify-eclair` skill in `.claude/skills/verify-eclair/SKILL.md` to verify gameplay and UI changes through `./eclair`. Its feature map is `.claude/skills/verify-eclair/features/`. Screenshot baselines live in `tests/baselines/`; `./eclair test --e2e` checks every journey and baseline and writes mismatch images to `.eclair/diffs/`. CI runs the same check in the `e2e` job and uploads diffs on failure.

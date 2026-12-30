@@ -47,3 +47,37 @@ jobs:
       - name: Test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./eclair test
+
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/../dotnet
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore tools
+        run: dotnet tool restore
+
+      - name: Start dependencies
+        run: ./eclair env up
+
+      - name: Install browser
+        run: ./eclair verify install
+
+      - name: Start the app
+        run: ./eclair run
+
+      - name: End-to-end verification
+        run: ./eclair test --e2e
+
+      - name: Upload visual diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diffs
+          path: .eclair/diffs/*.png
+          if-no-files-found: ignore
