@@ -12,7 +12,7 @@ open Png
 let baseUrl = "http://localhost:5000"
 let private viewportWidth = 1280
 let private viewportHeight = 800
-let private timeout = 15000.0f
+let private timeout = 30000.0f
 let private baselines = "tests/baselines"
 let private diffs = ".eclair/diffs"
 
@@ -79,9 +79,12 @@ let private withBrowser (err: TextWriter) (contextCount: int) (run: IPage list -
         let browser =
             playwright.Chromium.LaunchAsync(BrowserTypeLaunchOptions ()).GetAwaiter().GetResult ()
 
-        let contexts = [
-            for _ in 1..contextCount -> browser.NewContextAsync().GetAwaiter().GetResult ()
-        ]
+        let newContext () =
+            let options = BrowserNewContextOptions ()
+            options.ViewportSize <- ViewportSize (Width = viewportWidth, Height = viewportHeight)
+            browser.NewContextAsync(options).GetAwaiter().GetResult ()
+
+        let contexts = [ for _ in 1..contextCount -> newContext () ]
 
         let pages = [ for context in contexts -> context.NewPageAsync().GetAwaiter().GetResult () ]
 
@@ -152,21 +155,6 @@ let private pageErrors (errors: ResizeArray<string>) =
 
 /// Screenshots compare pixel by pixel, so the state must not depend on a random player id.
 let private seed = "localStorage.setItem('chess_player_id', 'player_demo')"
-
-let private capture (page: IPage) (errors: ResizeArray<string>) (path: string) =
-    page.AddInitScriptAsync(seed).GetAwaiter().GetResult () |> ignore
-
-    open_ page path
-    |> Result.bind (fun () -> settle page)
-    |> Result.bind (fun () -> pageErrors errors)
-    |> Result.map (fun () ->
-        page.EvaluateAsync("() => document.fonts.ready").GetAwaiter().GetResult ()
-        |> ignore
-
-        let options = PageScreenshotOptions ()
-        options.FullPage <- Nullable true
-        page.ScreenshotAsync(options).GetAwaiter().GetResult ()
-    )
 
 let private findState stateName =
     match Verify.states |> List.tryFind (fun state -> state.Name = stateName) with
@@ -1250,18 +1238,192 @@ let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
         | "matchmaking" -> driveMatchmaking out err journeyName
         | _ -> driveLanding out err journeyName journey.Path
 
+let private statePlayer = "player_demo"
+let private stateOpponent = "opponent"
+
+let private leaveQueue () =
+    try
+        use http = new HttpClient (Timeout = TimeSpan.FromSeconds 5.0)
+
+        use request =
+            new HttpRequestMessage (HttpMethod.Delete, baseUrl + "/api/matchmaking")
+
+        request.Headers.Add ("X-User-Id", statePlayer)
+        use response = http.Send request
+        ()
+    with _ ->
+        ()
+
+let private waitText (page: IPage) (selector: string) (description: string) (accept: string -> bool) =
+    let clock = Stopwatch.StartNew ()
+    let locator = page.Locator selector
+    let mutable current = ""
+    let mutable ready = false
+
+    while not ready && clock.Elapsed < TimeSpan.FromSeconds 5.0 do
+        try
+            if locator.IsVisibleAsync().GetAwaiter().GetResult () then
+                current <- locator.InnerTextAsync().GetAwaiter().GetResult().Trim ()
+                ready <- accept current
+        with _ ->
+            ()
+
+        if not ready then
+            Thread.Sleep 100
+
+    if ready then
+        Ok ()
+    else
+        Error $"the text at {selector} is \"{current}\", expected {description}"
+
+let private waitSettled (page: IPage) =
+    waitText page "[data-testid=connection]" "connected" (fun text -> text.ToLowerInvariant () = "connected")
+    |> Result.bind (fun () ->
+        waitText page "[data-testid=latency]" "a value in ms" (fun text -> text.ToLowerInvariant().EndsWith " ms")
+    )
+    |> Result.map (fun () ->
+        page
+            .EvaluateAsync(
+                """() => { const el = document.querySelector('[data-testid=latency]'); if (el) el.textContent = '—'; }"""
+            )
+            .GetAwaiter()
+            .GetResult ()
+        |> ignore
+    )
+
+let private prepareState (page: IPage) (errors: ResizeArray<string>) (stateName: string) =
+    let seededOpen path =
+        page.AddInitScriptAsync(seed).GetAwaiter().GetResult () |> ignore
+        open_ page path |> Result.bind (fun () -> settle page)
+
+    let playMoves gameId moves =
+        moves
+        |> List.fold
+            (fun state (playerId, coordinate) ->
+                state
+                |> Result.bind (fun () ->
+                    match Game.parseMove coordinate with
+                    | None -> Error $"the coordinate {coordinate} did not parse as a move"
+                    | Some move -> postMove gameId playerId move
+                )
+            )
+            (Ok ())
+
+    let setupGame gameId moves =
+        createGame gameId statePlayer stateOpponent
+        |> Result.bind (fun () -> playMoves gameId moves)
+        |> Result.bind (fun () -> openGame page errors gameId)
+        |> Result.bind (fun () -> waitSettled page)
+
+    match stateName with
+    | "landing" -> seededOpen "/" |> Result.bind (fun () -> waitSettled page)
+    | "queued" ->
+        seededOpen "/"
+        |> Result.bind (fun () ->
+            clickTestId page "find-opponent"
+            waitFor page "[data-testid=queue-panel]"
+        )
+        |> Result.bind (fun () -> waitSettled page)
+    | "mid-game" ->
+        setupGame "game_screenshot_mid" [
+            statePlayer, "e2e4"
+            stateOpponent, "e7e5"
+            statePlayer, "g1f3"
+            stateOpponent, "b8c6"
+        ]
+        |> Result.bind (fun () ->
+            if waitLedger page 4 then
+                Ok ()
+            else
+                Error "the mid-game ledger did not reach 4 moves"
+        )
+    | "piece-selected" ->
+        setupGame "game_screenshot_selected" []
+        |> Result.bind (fun () ->
+            clickSquare page "g1"
+
+            if
+                waitClass page "g1" "selected-square"
+                && waitClass page "f3" "legal-target"
+                && waitClass page "h3" "legal-target"
+            then
+                Ok ()
+            else
+                Error "selecting g1 did not highlight the legal targets"
+        )
+    | "promotion-picker" ->
+        setupGame "game_screenshot_promotion" [
+            statePlayer, "a2a4"
+            stateOpponent, "b7b5"
+            statePlayer, "a4b5"
+            stateOpponent, "a7a6"
+            statePlayer, "b5a6"
+            stateOpponent, "c8b7"
+            statePlayer, "a6b7"
+            stateOpponent, "b8c6"
+        ]
+        |> Result.bind (fun () ->
+            clickSquare page "b7"
+
+            if not (waitClass page "b7" "selected-square") then
+                Error "selecting b7 did not highlight the promotion move"
+            elif not (waitClass page "a8" "legal-target") then
+                Error "a8 is not highlighted as a legal target"
+            else
+                clickSquare page "a8"
+                waitFor page "[data-testid=promotion-picker]"
+        )
+    | "check" ->
+        setupGame "game_screenshot_check" [ statePlayer, "e2e4"; stateOpponent, "f7f5"; statePlayer, "d1h5" ]
+        |> Result.bind (fun () ->
+            if waitClass page "e8" "in-check" then
+                Ok ()
+            else
+                Error "e8 is not highlighted in check"
+        )
+    | "game-over" ->
+        setupGame "game_screenshot_gameover" [
+            statePlayer, "f2f3"
+            stateOpponent, "e7e5"
+            statePlayer, "g2g4"
+            stateOpponent, "d8h4"
+        ]
+        |> Result.bind (fun () -> waitFor page "[data-testid=game-over]")
+    | other -> Error $"no state preparation is defined for {other}"
+
+let private capture (page: IPage) (errors: ResizeArray<string>) (stateName: string) =
+    try
+        match prepareState page errors stateName with
+        | Error problem -> Error problem
+        | Ok () ->
+            match pageErrors errors with
+            | Error problem -> Error problem
+            | Ok () ->
+                try
+                    page.EvaluateAsync("() => document.fonts.ready").GetAwaiter().GetResult ()
+                    |> ignore
+
+                    let options = PageScreenshotOptions ()
+                    options.FullPage <- Nullable true
+                    Ok (page.ScreenshotAsync(options).GetAwaiter().GetResult ())
+                with error ->
+                    Error $"the screenshot failed: {firstLine error.Message}"
+    finally
+        if stateName = "queued" then
+            leaveQueue ()
+
 let screenshot (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) : int =
     match findState stateName with
     | Error problem ->
         err.WriteLine problem
         1
-    | Ok state ->
+    | Ok _ ->
         let clock = Stopwatch.StartNew ()
 
         withPage
             err
             (fun page errors ->
-                match capture page errors state.Path with
+                match capture page errors stateName with
                 | Error problem ->
                     err.WriteLine $"verify screenshot {stateName}: {problem}."
                     1
@@ -1288,7 +1450,7 @@ let diff (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) 
     | Error problem ->
         err.WriteLine problem
         1
-    | Ok state ->
+    | Ok _ ->
         let baseline = baselinePath root stateName
 
         if not (File.Exists baseline) then
@@ -1302,7 +1464,7 @@ let diff (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) 
             withPage
                 err
                 (fun page errors ->
-                    match capture page errors state.Path with
+                    match capture page errors stateName with
                     | Error problem ->
                         err.WriteLine $"verify diff {stateName}: {problem}."
                         1

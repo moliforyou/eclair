@@ -392,23 +392,27 @@ let private verifyDiffStep env state = {
     Run = verifyRun (fun out err -> VerifyCommands.diff out err env.Root state)
 }
 
-let private e2eSteps env = [
-    for journey in Verify.journeys do
-        yield {
-            verifyDriveStep journey.Name with
-                Next = "Run ./eclair run, then rerun ./eclair test --e2e."
-        }
-    for state in Verify.stateNames do
-        yield {
-            verifyDiffStep env state with
-                Next =
-                    $"Read the diff image, fix the regression, or capture an intended change with ./eclair verify screenshot {state}."
-        }
+let private e2eStages env = [
+    [
+        for journey in Verify.journeys ->
+            {
+                verifyDriveStep journey.Name with
+                    Next = "Run ./eclair run, then rerun ./eclair test --e2e."
+            }
+    ]
+    [
+        for state in Verify.stateNames ->
+            {
+                verifyDiffStep env state with
+                    Next =
+                        $"Read the diff image, fix the regression, or capture an intended change with ./eclair verify screenshot {state}."
+            }
+    ]
 ]
 
 let private suites env scope =
     match scope with
-    | E2eSuites -> e2eSteps env
+    | E2eSuites -> e2eStages env |> List.concat
     | _ -> [
         for dir in Directory.GetDirectories (Path.Combine (env.Root, "tests")) |> Array.sort do
             let isInfra = infraSuites.Contains (nonNull (Path.GetFileName dir))
@@ -905,7 +909,10 @@ let run env argv =
         match command with
         | Layers projects -> layers env json projects
         | Build -> steps [ [ build ] ]
-        | Test scope -> steps [ [ build ]; suites env scope ]
+        | Test scope ->
+            match scope with
+            | E2eSuites -> steps ([ [ build ] ] @ e2eStages env)
+            | _ -> steps [ [ build ]; suites env scope ]
         | Format false -> steps [ [ format ] ]
         | Format true -> steps [ [ formatCheck ] ]
         | Lint -> steps [ [ formatCheck ]; [ layersStep env ] ]

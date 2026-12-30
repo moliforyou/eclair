@@ -7,7 +7,30 @@ type State = { Name: string; Path: string }
 type Journey = { Name: string; Path: string }
 
 /// Screenshot states that `verify screenshot` and `verify diff` know. P14 commits their baselines.
-let states = [ { Name = "landing"; Path = "/" } ]
+let states = [
+    { Name = "landing"; Path = "/" }
+    { Name = "queued"; Path = "/" }
+    {
+        Name = "mid-game"
+        Path = "/games/game_screenshot_mid"
+    }
+    {
+        Name = "piece-selected"
+        Path = "/games/game_screenshot_selected"
+    }
+    {
+        Name = "promotion-picker"
+        Path = "/games/game_screenshot_promotion"
+    }
+    {
+        Name = "check"
+        Path = "/games/game_screenshot_check"
+    }
+    {
+        Name = "game-over"
+        Path = "/games/game_screenshot_gameover"
+    }
+]
 
 /// Journeys that `verify drive` can run.
 let journeys = [
