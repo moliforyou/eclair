@@ -3,6 +3,7 @@ module Cli
 type TestScope =
     | UnitSuites
     | InfraSuites
+    | E2eSuites
     | AllSuites
 
 type Command =
@@ -21,6 +22,10 @@ type Command =
     | GameMove of gameId: string * move: Game.MoveArg * player: string
     | GameShow of gameId: string
     | GameWatch of gameId: string
+    | VerifyInstall
+    | VerifyDrive of journey: string
+    | VerifyScreenshot of state: string
+    | VerifyDiff of state: string
     | Setup
 
 [<NoEquality; NoComparison>]
@@ -77,6 +82,9 @@ let rec private moveArgs positional player args =
     | arg :: rest when isValue arg -> moveArgs (arg :: positional) player rest
     | _ -> None
 
+let private journeyList = String.concat ", " Verify.journeyNames
+let private stateList = String.concat ", " Verify.stateNames
+
 let entries = [
     {
         Name = "build"
@@ -89,13 +97,15 @@ let entries = [
     }
     {
         Name = "test"
-        Usage = "test [--unit|--infra]"
+        Usage = "test [--unit|--infra|--e2e]"
         Summary = "Build once, then run the test suites in parallel."
         Details =
-            "Builds the solution, then runs each tests/*/*.fsproj with dotnet test --no-build. Each suite prints its output as one block when it finishes. With no flag, runs the unit and infra suites."
+            "Builds the solution, then runs each tests/*/*.fsproj with dotnet test --no-build. Each suite prints its output as one block when it finishes. With no flag, runs the unit and infra suites. With --e2e, runs every verify journey and screenshot diff against the running app instead."
         Options = [
             "--unit", "Run only the unit suites: every suite except tests/Infra.Tests."
             "--infra", "Run only tests/Infra.Tests. It needs Docker running (Testcontainers)."
+            "--e2e",
+            "Run verify drive for every journey and verify diff for every state. Needs the app running (./eclair run) and the browser (./eclair verify install)."
         ]
         Example = "./eclair test --unit"
         Parse =
@@ -105,6 +115,7 @@ let entries = [
                 | [ "--infra"; "--unit" ] -> Some (Test AllSuites)
                 | [ "--unit" ] -> Some (Test UnitSuites)
                 | [ "--infra" ] -> Some (Test InfraSuites)
+                | [ "--e2e" ] -> Some (Test E2eSuites)
                 | _ -> None
     }
     {
@@ -237,6 +248,28 @@ let entries = [
                 | _ -> None
             | [ "show"; id ] when isValue id -> Some (GameShow id)
             | [ "watch"; id ] when isValue id -> Some (GameWatch id)
+            | _ -> None
+    }
+    {
+        Name = "verify"
+        Usage = "verify install | drive <journey> | screenshot <state> | diff <state>"
+        Summary =
+            "Drive the client in headless Chromium: install its browser, run journeys, capture or compare screenshots."
+        Details =
+            $"""Needs the app served on http://localhost:5000 (./eclair run) and the browser (./eclair verify install). install runs Playwright's own installer in-process, so no Node or PowerShell is needed. drive checks a journey against the running app, finding elements by data-testid. screenshot captures a state as a full-page 1280x800 PNG to tests/baselines/<state>.png. diff captures the state again and compares it pixel by pixel with that baseline; when they differ it writes a red-marked diff image to .eclair/diffs/<state>.png and exits 1. Known journeys: {journeyList}. Known states: {stateList}."""
+        Options = [
+            "install", "Download the Chromium build that Playwright 1.63.0 uses."
+            "drive <journey>", "Run a journey against the running app and exit 1 on the first failure."
+            "screenshot <state>", "Capture a state and write its baseline under tests/baselines."
+            "diff <state>", "Compare the running state with its baseline; writes a diff image on mismatch."
+        ]
+        Example = "./eclair verify drive landing"
+        Parse =
+            function
+            | [ "install" ] -> Some VerifyInstall
+            | [ "drive"; journey ] when List.contains journey Verify.journeyNames -> Some (VerifyDrive journey)
+            | [ "screenshot"; state ] when List.contains state Verify.stateNames -> Some (VerifyScreenshot state)
+            | [ "diff"; state ] when List.contains state Verify.stateNames -> Some (VerifyDiff state)
             | _ -> None
     }
     {
