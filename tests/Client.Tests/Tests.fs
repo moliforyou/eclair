@@ -93,6 +93,19 @@ let private checkModel = {
         Screen = Playing checkGame
 }
 
+let private foolGame =
+    Model.fromSnapshot (snapshot "game_fool" [ move 5 1 5 2; move 4 6 4 4; move 6 1 6 3; move 3 7 7 3 ])
+
+let private gameOverModel = {
+    Model.init "alice" with
+        Screen = Playing foolGame
+}
+
+let private queuedModel = {
+    Model.init "alice" with
+        Queued = true
+}
+
 /// Every screen the client shows. A class that only a missing screen renders reads as unused.
 let private screens = [
     "landing", Main.view (Main.init "alice") ignore
@@ -100,6 +113,8 @@ let private screens = [
     "selected", Main.view selectedModel ignore
     "promotion", Main.view promotionModel ignore
     "check", Main.view checkModel ignore
+    "queued", Main.view queuedModel ignore
+    "game-over", Main.view gameOverModel ignore
 
     "error",
     Main.view
@@ -238,6 +253,9 @@ let private services: Main.Services = {
     PlayComputer = fun _ -> ()
     LeaveGame = fun _ -> ()
     SubmitMove = fun _ _ _ -> ()
+    FindOpponent = fun _ -> ()
+    CancelMatchmaking = fun _ -> ()
+    ResetGame = fun _ _ -> ()
     Start = fun _ -> ()
 }
 
@@ -255,9 +273,41 @@ let private recordingServices () : Main.Services * ResizeArray<RecordedMove> =
                     PlayerId = playerId
                     Move = move
                 }
+        FindOpponent = fun _ -> ()
+        CancelMatchmaking = fun _ -> ()
+        ResetGame = fun _ _ -> ()
         Start = fun _ -> ()
     },
     recorded
+
+type private RecordedActions = {
+    mutable SavedPlayers: string list
+    mutable QueuedPlayers: string list
+    mutable CancelledPlayers: string list
+    mutable ComputerGames: string list
+    mutable ResetGames: (string * string) list
+}
+
+let private actionServices () : Main.Services * RecordedActions =
+    let actions: RecordedActions = {
+        SavedPlayers = []
+        QueuedPlayers = []
+        CancelledPlayers = []
+        ComputerGames = []
+        ResetGames = []
+    }
+
+    {
+        SavePlayerId = fun id -> actions.SavedPlayers <- actions.SavedPlayers @ [ id ]
+        PlayComputer = fun id -> actions.ComputerGames <- actions.ComputerGames @ [ id ]
+        LeaveGame = fun () -> ()
+        SubmitMove = fun _ _ _ -> ()
+        FindOpponent = fun id -> actions.QueuedPlayers <- actions.QueuedPlayers @ [ id ]
+        CancelMatchmaking = fun id -> actions.CancelledPlayers <- actions.CancelledPlayers @ [ id ]
+        ResetGame = fun gameId playerId -> actions.ResetGames <- actions.ResetGames @ [ gameId, playerId ]
+        Start = fun _ -> ()
+    },
+    actions
 
 let private nextWith (services: Main.Services) (model: Model) (msg: Msg) =
     let updated, (_: Elmish.Cmd<Msg>) = Main.update services msg model
@@ -477,9 +527,95 @@ let private moveTests =
         }
     ]
 
+let private matchmakingTests =
+    testList "Matchmaking" [
+        test "Find Opponent queues the player and Cancel removes them" {
+            let services, actions = actionServices ()
+            let queued = nextWith services (Main.init "alice") FindOpponent
+
+            Expect.isTrue queued.Queued "queued"
+            Expect.equal actions.QueuedPlayers [ "alice" ] "enqueue call"
+            Expect.isNone queued.Error "no error"
+
+            let cancelled = nextWith services queued CancelMatchmaking
+            Expect.isFalse cancelled.Queued "not queued"
+            Expect.equal actions.CancelledPlayers [ "alice" ] "cancel call"
+        }
+
+        test "a match clears the queue and opens the game" {
+            let services, _ = actionServices ()
+            let queued = nextWith services (Main.init "alice") FindOpponent
+            let started = nextWith services queued (GameStarted (Ok playingGame))
+
+            Expect.isFalse started.Queued "queue cleared"
+            Expect.equal (screenOf started).Id "game_1" "game id"
+        }
+
+        test "a queue failure leaves the queue and shows an error" {
+            let services, _ = actionServices ()
+            let queued = nextWith services (Main.init "alice") FindOpponent
+            let failed = nextWith services queued (Failed "Matchmaking is offline")
+
+            Expect.isFalse failed.Queued "queue cleared"
+            Expect.equal failed.Error (Some "Matchmaking is offline") "error"
+        }
+
+        test "editing the player id while queued cancels the old id" {
+            let services, actions = actionServices ()
+            let queued = nextWith services (Main.init "alice") FindOpponent
+            let edited = nextWith services queued (PlayerIdEdited "bob")
+
+            Expect.isFalse edited.Queued "queue cleared"
+            Expect.equal edited.PlayerId "bob" "new player id"
+            Expect.equal actions.CancelledPlayers [ "alice" ] "old id cancelled"
+            Expect.equal actions.SavedPlayers [ "bob" ] "new id saved"
+        }
+    ]
+
+let private overlayTests =
+    testList "Overlay" [
+        test "the game-over overlay names every result" {
+            Expect.equal (Model.resultTitle (Checkmate White)) "White Wins!" "white mate"
+            Expect.equal (Model.resultTitle (Checkmate Black)) "Black Wins!" "black mate"
+            Expect.equal (Model.resultTitle Stalemate) "Stalemate" "stalemate"
+            Expect.equal (Model.resultTitle (Draw "Fifty-move rule")) "Draw" "draw"
+            Expect.equal (Model.resultDetail (Checkmate Black)) "Checkmate - the game is over." "mate detail"
+            Expect.equal (Model.resultDetail Stalemate) "No legal moves - stalemate." "stalemate detail"
+            Expect.equal (Model.resultDetail (Draw "Fifty-move rule")) "Draw: Fifty-move rule" "draw detail"
+        }
+
+        test "Play Again starts a new computer game" {
+            let services, actions = actionServices ()
+            let updated = nextWith services gameOverModel PlayAgain
+
+            Expect.equal actions.ComputerGames [ "alice" ] "play computer call"
+            Expect.isNone updated.Error "no error"
+        }
+
+        test "Reset Game resets the computer game and clears input" {
+            let services, actions = actionServices ()
+
+            let model = {
+                gameOverModel with
+                    Command = "Nf3"
+                    Selected = Some { From = (6, 0); Moves = [] }
+                    PendingPromotion = Some { From = (1, 6); To = (0, 7) }
+                    Error = Some "old error"
+            }
+
+            let updated = nextWith services model ResetGame
+
+            Expect.equal actions.ResetGames [ "game_fool", "alice" ] "reset call"
+            Expect.equal updated.Command "" "command cleared"
+            Expect.isNone updated.Selected "selection cleared"
+            Expect.isNone updated.PendingPromotion "promotion cleared"
+            Expect.isNone updated.Error "error cleared"
+        }
+    ]
+
 [<Tests>]
 let allTests =
-    testList "Client Tests" [ classTests; tokenTests; gameTests; moveTests ]
+    testList "Client Tests" [ classTests; tokenTests; gameTests; moveTests; matchmakingTests; overlayTests ]
 
 [<EntryPoint>]
 let main args = runTestsWithCLIArgs [] args allTests

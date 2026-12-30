@@ -105,6 +105,47 @@ let private withPage (err: TextWriter) (run: IPage -> ResizeArray<string> -> int
 
         1
 
+let private withTwoPages (err: TextWriter) (run: IPage -> IPage -> ResizeArray<string> -> int) : int =
+    try
+        let playwright = Playwright.CreateAsync().GetAwaiter().GetResult ()
+
+        let browser =
+            playwright.Chromium.LaunchAsync(BrowserTypeLaunchOptions ()).GetAwaiter().GetResult ()
+
+        let contextA = browser.NewContextAsync().GetAwaiter().GetResult ()
+        let pageA = contextA.NewPageAsync().GetAwaiter().GetResult ()
+        let contextB = browser.NewContextAsync().GetAwaiter().GetResult ()
+        let pageB = contextB.NewPageAsync().GetAwaiter().GetResult ()
+        let errors = ResizeArray<string> ()
+
+        let watch (page: IPage) =
+            page.PageError.Add (fun message -> errors.Add message)
+
+            page.Console.Add (fun (message: IConsoleMessage) ->
+                if message.Type = "error" then
+                    errors.Add ("console: " + message.Text)
+            )
+
+            page.SetDefaultTimeout timeout |> ignore
+
+        watch pageA
+        watch pageB
+
+        try
+            run pageA pageB errors
+        finally
+            contextA.DisposeAsync().AsTask().GetAwaiter().GetResult ()
+            contextB.DisposeAsync().AsTask().GetAwaiter().GetResult ()
+            browser.DisposeAsync().AsTask().GetAwaiter().GetResult ()
+            playwright.Dispose ()
+    with error when (error :? PlaywrightException) || (error :? TimeoutException) ->
+        if missingBrowser error.Message then
+            err.WriteLine "verify: the Chromium browser is not installed here. Run ./eclair verify install, then rerun."
+        else
+            err.WriteLine $"verify: the browser failed: {firstLine error.Message}"
+
+        1
+
 let private open_ (page: IPage) (path: string) =
     try
         let response = page.GotoAsync(baseUrl + path).GetAwaiter().GetResult ()
@@ -422,10 +463,64 @@ let private driveVsComputer (out: TextWriter) (err: TextWriter) (journeyName: st
                                         err.WriteLine $"verify drive {journeyName}: {problem}."
                                         1
                                     | None ->
-                                        out.WriteLine
-                                            $"verify drive {journeyName}: passed (game {gameId}, ledger e4 {second}, computer replied in {replyClock.ElapsedMilliseconds} ms, latency {latency}, 200-ply ledger rebuild {rebuild} ms, click to highlight {clickMedian:F1} ms) in {clock.Elapsed.TotalSeconds:F1} s."
+                                        let resetAndLeave =
+                                            try
+                                                page
+                                                    .Locator("[data-testid=reset-game]")
+                                                    .ClickAsync()
+                                                    .GetAwaiter()
+                                                    .GetResult ()
+                                                |> ignore
 
-                                        0
+                                                let resetClock = Stopwatch.StartNew ()
+
+                                                let mutable moves =
+                                                    page
+                                                        .Locator("[data-testid=ledger] li")
+                                                        .CountAsync()
+                                                        .GetAwaiter()
+                                                        .GetResult ()
+
+                                                while moves > 0 && resetClock.Elapsed < TimeSpan.FromSeconds 5.0 do
+                                                    Thread.Sleep 100
+
+                                                    moves <-
+                                                        page
+                                                            .Locator("[data-testid=ledger] li")
+                                                            .CountAsync()
+                                                            .GetAwaiter()
+                                                            .GetResult ()
+
+                                                if moves <> 0 then
+                                                    Error $"Reset Game left {moves} ledger moves"
+                                                else
+                                                    page
+                                                        .Locator("[data-testid=leave-game]")
+                                                        .ClickAsync()
+                                                        .GetAwaiter()
+                                                        .GetResult ()
+                                                    |> ignore
+
+                                                    match waitFor page "[data-testid=play-computer]" with
+                                                    | Error problem ->
+                                                        Error $"Leave Game did not return to the landing: {problem}"
+                                                    | Ok () ->
+                                                        match waitFor page "[data-testid=player-id]" with
+                                                        | Error problem ->
+                                                            Error $"Leave Game did not show the player id: {problem}"
+                                                        | Ok () -> Ok ()
+                                            with error ->
+                                                Error $"Reset Game or Leave Game failed: {firstLine error.Message}"
+
+                                        match resetAndLeave with
+                                        | Error problem ->
+                                            err.WriteLine $"verify drive {journeyName}: {problem}."
+                                            1
+                                        | Ok () ->
+                                            out.WriteLine
+                                                $"verify drive {journeyName}: passed (game {gameId}, ledger e4 {second}, computer replied in {replyClock.ElapsedMilliseconds} ms, latency {latency}, 200-ply ledger rebuild {rebuild} ms, click to highlight {clickMedian:F1} ms, Reset Game cleared the game, Leave Game returned to the landing) in {clock.Elapsed.TotalSeconds:F1} s."
+
+                                            0
         )
 
 let private createGame (gameId: string) (white: string) (black: string) : Result<unit, string> =
@@ -936,6 +1031,236 @@ let private driveCheck (out: TextWriter) (err: TextWriter) (journeyName: string)
             )
         )
 
+let private firstError (results: Result<unit, string> list) =
+    results
+    |> List.tryPick (
+        function
+        | Error problem -> Some problem
+        | Ok () -> None
+    )
+
+let private waitGameIdChange (page: IPage) (previous: string) =
+    let clock = Stopwatch.StartNew ()
+    let locator = page.Locator ("[data-testid=game-id]")
+    let mutable current = previous
+
+    while current = previous && clock.Elapsed < TimeSpan.FromSeconds 5.0 do
+        Thread.Sleep 50
+
+        try
+            if locator.IsVisibleAsync().GetAwaiter().GetResult () then
+                current <- locator.InnerTextAsync().GetAwaiter().GetResult().Trim ()
+        with _ ->
+            ()
+
+    if current = previous then "" else current
+
+let private runMatchedGame
+    (errors: ResizeArray<string>)
+    (whitePage: IPage)
+    (blackPage: IPage)
+    (gameA: string)
+    (colorA: string)
+    (colorB: string)
+    (matchMs: int64)
+    : Result<string, string>
+    =
+    let textOf (page: IPage) (testId: string) =
+        page.Locator($"[data-testid={testId}]").InnerTextAsync().GetAwaiter().GetResult().Trim ()
+
+    let expectBoth count move =
+        if waitLedger whitePage count && waitLedger blackPage count then
+            expectLastMove whitePage move
+            |> Result.bind (fun () -> expectLastMove blackPage move)
+        else
+            Error
+                $"the move {move} did not reach {count} ledger moves on both boards (white {ledgerCount whitePage}, black {ledgerCount blackPage})"
+
+    clickMove whitePage "f2" "f3" 1
+    |> Result.bind (fun () -> expectBoth 1 "f3")
+    |> Result.bind (fun () -> clickMove blackPage "e7" "e5" 2)
+    |> Result.bind (fun () -> expectBoth 2 "e5")
+    |> Result.bind (fun () -> clickMove whitePage "g2" "g4" 3)
+    |> Result.bind (fun () -> expectBoth 3 "g4")
+    |> Result.bind (fun () -> clickMove blackPage "d8" "h4" 4)
+    |> Result.bind (fun () -> expectBoth 4 "Qh4#")
+    |> Result.bind (fun () ->
+        let overlayShown =
+            firstError [
+                waitFor whitePage "[data-testid=game-over]"
+                waitFor blackPage "[data-testid=game-over]"
+            ]
+
+        match overlayShown with
+        | Some problem -> Error $"the game-over overlay did not show for both players: {problem}"
+        | None ->
+            let whiteTitle = textOf whitePage "game-over-title"
+            let blackTitle = textOf blackPage "game-over-title"
+
+            let whiteStatus = textOf whitePage "status"
+            let blackStatus = textOf blackPage "status"
+
+            if
+                whiteTitle <> "Black Wins!"
+                || blackTitle <> "Black Wins!"
+                || whiteStatus <> "Checkmate, Black wins"
+                || blackStatus <> "Checkmate, Black wins"
+            then
+                Error
+                    $"the game-over overlay shows \"{whiteTitle}\" / \"{blackTitle}\" and status \"{whiteStatus}\" / \"{blackStatus}\""
+            else
+                Ok ()
+    )
+    |> Result.bind (fun () ->
+        clickTestId whitePage "play-again"
+        let newId = waitGameIdChange whitePage gameA
+
+        if String.IsNullOrEmpty newId || newId = gameA then
+            Error "Play Again did not open a new game"
+        else
+            let opened =
+                firstError [
+                    waitFor whitePage "[data-testid=reset-game]"
+                    waitFor whitePage "[data-testid=ledger]"
+                ]
+
+            match opened with
+            | Some problem -> Error $"Play Again did not open a computer game: {problem}"
+            | None ->
+                let moves = ledgerCount whitePage
+                let newColor = textOf whitePage "player-color"
+
+                if moves <> 0 then
+                    Error $"the new computer game has {moves} ledger moves"
+                elif newColor <> "Playing as White" then
+                    Error $"the new computer game shows \"{newColor}\""
+                else
+                    pageErrors errors
+                    |> Result.map (fun () ->
+                        $"matched {gameA}, both boards in {matchMs} ms, colours {colorA}/{colorB}, live f3 e5 g4 Qh4# on both boards, game-over overlay on both, Play Again started computer game {newId}"
+                    )
+    )
+
+let private driveMatchmaking (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
+    let clock = Stopwatch.StartNew ()
+
+    withTwoPages
+        err
+        (fun pageA pageB errors ->
+            let gameIdOf (page: IPage) =
+                (page.Locator("[data-testid=game-id]").InnerTextAsync().GetAwaiter().GetResult ()).Trim ()
+
+            let colorOf (page: IPage) =
+                (page.Locator("[data-testid=player-color]").InnerTextAsync().GetAwaiter().GetResult ()).Trim ()
+
+            let run () =
+                try
+                    match open_ pageA "/", open_ pageB "/" with
+                    | Error problem, _
+                    | _, Error problem -> Error problem
+                    | Ok (), Ok () ->
+                        match firstError [ settle pageA; settle pageB ] with
+                        | Some problem -> Error problem
+                        | None ->
+                            clickTestId pageA "find-opponent"
+
+                            match waitFor pageA "[data-testid=queue-panel]" with
+                            | Error problem -> Error $"Find Opponent did not show the queue panel: {problem}"
+                            | Ok () ->
+                                clickTestId pageA "cancel-queue"
+
+                                if not (waitGone pageA "[data-testid=queue-panel]") then
+                                    Error "Cancel Search did not close the queue panel"
+                                else
+                                    clickTestId pageB "find-opponent"
+
+                                    match waitFor pageB "[data-testid=queue-panel]" with
+                                    | Error problem -> Error $"Find Opponent did not show the queue panel: {problem}"
+                                    | Ok () ->
+                                        Thread.Sleep 2500
+
+                                        let stillQueued =
+                                            pageB
+                                                .Locator("[data-testid=queue-panel]")
+                                                .IsVisibleAsync()
+                                                .GetAwaiter()
+                                                .GetResult ()
+
+                                        let matched =
+                                            pageB
+                                                .Locator("[data-testid=game-id]")
+                                                .IsVisibleAsync()
+                                                .GetAwaiter()
+                                                .GetResult ()
+
+                                        if not stillQueued || matched then
+                                            Error "the cancelled player was matched after Cancel Search"
+                                        else
+                                            let matchClock = Stopwatch.StartNew ()
+                                            clickTestId pageA "find-opponent"
+
+                                            let shown =
+                                                firstError [
+                                                    waitFor pageA "[data-testid=game-id]"
+                                                    waitFor pageB "[data-testid=game-id]"
+                                                    waitFor pageA "[data-testid=ledger]"
+                                                    waitFor pageB "[data-testid=ledger]"
+                                                ]
+
+                                            match shown with
+                                            | Some problem ->
+                                                Error $"the matched game did not open on both boards: {problem}"
+                                            | None ->
+                                                let matchMs = matchClock.ElapsedMilliseconds
+
+                                                if matchMs > 3000L then
+                                                    Error
+                                                        $"both boards took {matchMs} ms after the second player queued, above the 3000 ms limit"
+                                                else
+                                                    let gameA = gameIdOf pageA
+                                                    let gameB = gameIdOf pageB
+
+                                                    if gameA <> gameB then
+                                                        Error
+                                                            $"the players opened different games: {gameA} and {gameB}"
+                                                    else
+                                                        let colorA = colorOf pageA
+                                                        let colorB = colorOf pageB
+
+                                                        match colorA, colorB with
+                                                        | "Playing as White", "Playing as Black" ->
+                                                            runMatchedGame
+                                                                errors
+                                                                pageA
+                                                                pageB
+                                                                gameA
+                                                                colorA
+                                                                colorB
+                                                                matchMs
+                                                        | "Playing as Black", "Playing as White" ->
+                                                            runMatchedGame
+                                                                errors
+                                                                pageB
+                                                                pageA
+                                                                gameA
+                                                                colorA
+                                                                colorB
+                                                                matchMs
+                                                        | _ ->
+                                                            Error
+                                                                $"the colour indicators show \"{colorA}\" and \"{colorB}\""
+                with error ->
+                    Error $"the matchmaking journey failed: {firstLine error.Message}"
+
+            match run () with
+            | Ok detail ->
+                out.WriteLine $"verify drive {journeyName}: passed ({detail}) in {clock.Elapsed.TotalSeconds:F1} s."
+                0
+            | Error problem ->
+                err.WriteLine $"verify drive {journeyName}: {problem}."
+                1
+        )
+
 let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
     match Verify.journeys |> List.tryFind (fun journey -> journey.Name = journeyName) with
     | None ->
@@ -949,6 +1274,7 @@ let drive (out: TextWriter) (err: TextWriter) (journeyName: string) : int =
         | "en-passant" -> driveEnPassant out err journeyName
         | "promotion" -> drivePromotion out err journeyName
         | "check" -> driveCheck out err journeyName
+        | "matchmaking" -> driveMatchmaking out err journeyName
         | _ -> driveLanding out err journeyName journey.Path
 
 let screenshot (out: TextWriter) (err: TextWriter) (root: string) (stateName: string) : int =
